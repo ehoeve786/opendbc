@@ -84,11 +84,13 @@ class DashKitFrames:
   @classmethod
   def parse(cls, line: bytes, t: int | None = None) -> None:
     p = line.strip().split(b',')
-    if len(p) != 3 or p[0] != b'F':
+    if len(p) != 3 or p[0] != b'F' or len(p[2]) > 16:
       return
     try:
       k, v = int(p[1], 16), int.from_bytes(bytes.fromhex(p[2].decode()), 'little')
     except ValueError:
+      return
+    if k in (DAS_LANES, DAS_CAR_LOG) and len(p[2]) != 16:  # a cut line
       return
     t = boot_ns() if t is None else t
     cls.frames[k] = (v, t)
@@ -110,6 +112,7 @@ class CarStateExt:
     self.tl = self.line = None  # DAS_road: (light, frame ns) and (stop line m, frame ns, control type)
     self.ss_since = self.ss_last = 0
     self.bsm_t, self.near_t = [0, 0], [0, 0]  # last blind spot warning / DAS_carLog car near, per side (ns)
+    self.dashkit_seen = False  # the lane change gate applies once DashKit frames have come
 
   def update(self, ret: structs.CarState, ret_sp: structs.CarStateSP, can_parsers: dict[StrEnum, CANParser]) -> None:
     if self.CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS:
@@ -193,7 +196,8 @@ class CarStateExt:
       DashKitFrames.get(k, now, RAW_FRESH_NS) or 0 for k in (DAS_CAR_LOG, DAS_AP_DEBUG, UI_MAP_SPEED, PARK_ASSIST))
 
     # Auto lane change gate, per side: Tesla offers it, DAS_lanes shows a lane, and the blind spot and DAS_carLog's car in that
-    # lane (it drops a car alongside up to 2.7 s before the blind spot warns) have stayed clear. No DAS_carLog: closed.
+    # lane (it drops a car alongside up to 2.7 s before the blind spot warns) have stayed clear. Once the DashKit has been
+    # seen, no DAS_carLog closes it; a car without one keeps stock lane changes.
     lead = DashKitFrames.get('lead', now, CAR_LOG_FRESH_NS)
     alc = int(cp.vl["DAS_status"]["DAS_autoLaneChangeState"])
     lanes, bsm = (ret_sp.dasLeftLane, ret_sp.dasRightLane), (ret.leftBlindspot, ret.rightBlindspot)
@@ -202,7 +206,8 @@ class CarStateExt:
         self.bsm_t[i] = now
       if lead is not None and 0.0 < (lead >> (28 + 12 * i) & 0xFFF) * 0.0625 < LC_NEAR_M:
         self.near_t[i] = now
-    ret_sp.lcGated = True
+    self.dashkit_seen = self.dashkit_seen or lead is not None
+    ret_sp.lcGated = self.dashkit_seen
     ret_sp.lcLeftOk, ret_sp.lcRightOk = (lead is not None and lanes[i] and alc in LC_OFFERED[i] and
                                          now - self.bsm_t[i] >= LC_BSM_CLEAR_NS and now - self.near_t[i] >= LC_NEAR_CLEAR_NS
                                          for i in range(2))
