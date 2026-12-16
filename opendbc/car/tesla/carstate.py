@@ -1,11 +1,11 @@
 import copy
-from opendbc.can import CANDefine, CANParser
+from opendbc.can import CANDefine
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.tesla.values import DBC, CANBUS, GEAR_MAP, STEER_DISENGAGE_THRESHOLD, STEER_THRESHOLD, TeslaFlags
 
-from opendbc.sunnypilot.car.tesla.carstate_ext import CarStateExt
+from opendbc.sunnypilot.car.tesla.carstate_ext import CarStateExt, passive_parser
 
 ButtonType = structs.CarState.ButtonEvent.Type
 STEERING_KNUCKLE_ARM_LENGTH_M = 0.11
@@ -156,7 +156,7 @@ class CarState(CarStateBase, CarStateExt):
   @staticmethod
   def get_can_parsers(CP, CP_SP):
     return {
-      Bus.party: CANParser(DBC[CP.carFingerprint][Bus.party], [], CANBUS.party),
-      Bus.ap_party: CANParser(DBC[CP.carFingerprint][Bus.party], [], CANBUS.autopilot_party),
+      Bus.party: passive_parser(DBC[CP.carFingerprint][Bus.party], Bus.party, CANBUS.party),
+      Bus.ap_party: passive_parser(DBC[CP.carFingerprint][Bus.party], Bus.ap_party, CANBUS.autopilot_party),
       **CarStateExt.get_parser(CP, CP_SP),
     }
