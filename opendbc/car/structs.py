@@ -166,3 +166,16 @@ class CarControlSP:
 @auto_dataclass
 class CarStateSP:
   speedLimit: float = auto_field()
+  # Tesla road and car signals for the planner (DAS_road, BMS, wipers, vision tags, own GPS)
+  trafficLight: int = auto_field()  # 0 none, 1 red, 2 green, 3 yellow
+  stopLineDist: float = auto_field()  # m to the stop line, dead-reckoned between frames
+  stopSign: bool = auto_field()
+  controlType: int = auto_field()  # DAS_road control type: 2 stop sign, 3 light, 14 all-way stop, 20/22 T-junction
+  regenPowerKw: float = auto_field()
+  wiperSpeed: int = auto_field()  # 0 off, 15 invalid
+  rearSlip: float = auto_field()  # m/s, rear minus front wheel speed
+  wetRoad: bool = auto_field()
+  pedestrianAhead: bool = auto_field()
+  carLatitude: float = auto_field()
+  carLongitude: float = auto_field()
+  carGpsAge: float = auto_field()  # s since that fix's frame

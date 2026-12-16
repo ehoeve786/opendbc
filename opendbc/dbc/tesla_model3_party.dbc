@@ -215,8 +215,10 @@ BO_ 599 DI_speed: 8 PARTY
  SG_ DI_speedChecksum : 0|8@1+ (1,0) [0|255] ""  park
 
 BO_ 605 DAS_road: 6 XXX
- SG_ DAS_stopLineDist : 16|8@1+ (0.5,0) [0|127.5] "m" XXX
+ SG_ DAS_trafficControlType : 11|5@1+ (1,0) [0|31] "" XXX
+ SG_ DAS_stopLineDist : 16|8@1+ (1,0) [0|255] "m" XXX
  SG_ DAS_trafficLightColor : 26|3@0+ (1,0) [0|7] "" XXX
+ SG_ DAS_stopLineVision : 45|1@1+ (1,0) [0|1] "" XXX
 
 BO_ 1160 DAS_steeringControl: 4 PARTY
  SG_ DAS_steeringControlChecksum : 24|8@1+ (1,0) [0|255] ""  aps
