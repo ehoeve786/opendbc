@@ -32,6 +32,12 @@ def passive_parser(dbc_name: str, bus_name: StrEnum, bus: int) -> CANParser:
   return cp
 
 
+HOLD_NS = 1e9  # DAS_road values are held this long across dropouts
+FRESH_NS = 5e8  # a frame older than this is stale
+LIGHT_COLORS = (1, 2, 3)  # red, green, yellow
+STOP_SIGN_TYPES = (2, 14)  # stop sign, all-way stop
+
+
 class CarStateExt:
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP):
     self.CP = CP
@@ -64,7 +70,7 @@ class CarStateExt:
     cp_party = can_parsers[Bus.party]
 
     cp_ap_party = can_parsers[Bus.ap_party]
-    self.update_traffic_control(ret, ret_sp, cp_ap_party)
+    self.update_traffic_control(ret.vEgo, ret_sp, cp_ap_party)
 
     # wheelspin: rears faster than the fronts (in a turn the fronts run faster)
     w = cp_party.vl["ESP_wheelSpeeds"]
@@ -80,32 +86,32 @@ class CarStateExt:
       elif speed_units == "MPH":
         ret_sp.speedLimit = speed_limit * CV.MPH_TO_MS
 
-  def update_traffic_control(self, ret: structs.CarState, ret_sp: structs.CarStateSP, cp) -> None:
+  def update_traffic_control(self, v_ego: float, ret_sp: structs.CarStateSP, cp) -> None:
     # DAS_road (AP side, sent only near intersections): light, stop line (255 = none) and control type, from map, vision or
     # both (a sign hidden by a truck still counts). Values keep their frame time, are held 1 s across dropouts, and the
     # distance is dead-reckoned from that frame.
     road, now = cp.vl["DAS_road"], cp._last_update_nanos
     ts = cp.ts_nanos["DAS_road"]["DAS_trafficLightColor"]
-    if road["DAS_stopLineDist"] < 255 and now - ts < 5e8:
+    if road["DAS_stopLineDist"] < 255 and now - ts < FRESH_NS:
       light = int(road["DAS_trafficLightColor"])
-      if light in (1, 2, 3):
+      if light in LIGHT_COLORS:
         self.tl = (light, ts)
       # a stop sign with no stop line seen yet runs on map distance, which runs long (30 m seen): plan 40% of it beyond 10 m
       # (<= 30 m) closer. A distance > 3 m further than the held one within 0.5 s is noise (it alternates near the line).
       d, kind = float(road["DAS_stopLineDist"]), int(road["DAS_trafficControlType"])
-      if kind in (2, 14) and not road["DAS_stopLineVision"]:
+      if kind in STOP_SIGN_TYPES and not road["DAS_stopLineVision"]:
         d -= min(0.4 * max(d - 10.0, 0.0), 30.0)
-      if self.line is None or ts - self.line[1] > 5e8 or d < self.line_dist(ts, ret.vEgo) + 3.0:
+      if self.line is None or ts - self.line[1] > FRESH_NS or d < self.line_dist(ts, v_ego) + 3.0:
         self.line = (d, ts, kind)
       # a sign type held through a brief other type (one T-junction frame) stays a sign
-      if kind in (2, 14):
+      if kind in STOP_SIGN_TYPES:
         self.ss_since, self.ss_last = self.ss_since or ts, ts
-      elif ts - self.ss_last > 1e9:
+      elif ts - self.ss_last > HOLD_NS:
         self.ss_since = 0
-    if self.line is not None and now - self.line[1] < 1e9:
-      ret_sp.stopLineDist = max(self.line_dist(now, ret.vEgo), 0.0)
-      ret_sp.trafficLight = self.tl[0] if self.tl is not None and now - self.tl[1] < 1e9 else 0
-      ret_sp.stopSign = bool(self.ss_since) and self.line[1] - self.ss_since >= 1e9
+    if self.line is not None and now - self.line[1] < HOLD_NS:
+      ret_sp.stopLineDist = max(self.line_dist(now, v_ego), 0.0)
+      ret_sp.trafficLight = self.tl[0] if self.tl is not None and now - self.tl[1] < HOLD_NS else 0
+      ret_sp.stopSign = bool(self.ss_since) and self.line[1] - self.ss_since >= HOLD_NS
       ret_sp.controlType = self.line[2]
     else:
       self.ss_since = 0
