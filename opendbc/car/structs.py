@@ -179,3 +179,17 @@ class CarStateSP:
   carLatitude: float = auto_field()
   carLongitude: float = auto_field()
   carGpsAge: float = auto_field()  # s since that fix's frame
+  # Tesla chassis-bus frames from the DashKit (dashkitd)
+  dasLanesValid: bool = auto_field()  # DAS_lanes fresh (< 0.5 s)
+  dasLeftLane: bool = auto_field()  # a lane exists to our left
+  dasRightLane: bool = auto_field()
+  dasLaneWidth: float = auto_field()  # m
+  dasLanesRaw: int = auto_field()  # the 8 data bytes, little-endian
+  dasCarLogRaw: int = auto_field()  # DAS_carLog, 0 when stale
+  dasApDebugRaw: int = auto_field()  # DAS_autopilotDebug
+  uiMapSpeedRaw: int = auto_field()  # UI_gpsVehicleSpeed
+  parkAssistRaw: int = auto_field()  # APP_frontParkAssistData
+  # auto lane change gate: when lcGated, a timer lane change may start only toward a side marked ok
+  lcGated: bool = auto_field()
+  lcLeftOk: bool = auto_field()
+  lcRightOk: bool = auto_field()
