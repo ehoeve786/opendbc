@@ -4,7 +4,6 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
-import os
 import threading
 import time
 from enum import StrEnum
@@ -40,11 +39,9 @@ FRESH_NS = 5e8  # a frame older than this is stale
 LIGHT_COLORS = (1, 2, 3)  # red, green, yellow
 STOP_SIGN_TYPES = (2, 14)  # stop sign, all-way stop
 
-# Chassis-bus frames the comma can't see, from the DashKit via dashkitd's FIFO as "F,<id>,<hex>" lines: DAS_lanes (0x239),
-# DAS_carLog (0x5D9), DAS_autopilotDebug (0x247), UI_gpsVehicleSpeed (0x2F8), APP_frontParkAssistData (0x34B)
+# Chassis-bus frames the comma can't see, from the DashKit: dashkitd writes them to this FIFO as "F,<id>,<hex>" lines
 DASHKIT_FIFO = '/tmp/dashkit_f'
 DAS_LANES, DAS_CAR_LOG, DAS_AP_DEBUG, UI_MAP_SPEED, PARK_ASSIST = 0x239, 0x5D9, 0x247, 0x2F8, 0x34B
-LANES_FRESH_NS = 5e8
 RAW_FRESH_NS = 2e9  # DAS_carLog's lead page repeats every ~1.7 s
 CAR_LOG_FRESH_NS = 2.5e9
 # auto lane change gate: DAS_autoLaneChangeState values that offer each side (only left / only right, both)
@@ -54,9 +51,11 @@ LC_NEAR_M = 15.0
 LC_NEAR_CLEAR_NS = 3e9
 
 
-def boot_ns() -> int:
-  # the CAN parser's clock (logMonoTime)
-  return time.clock_gettime_ns(time.CLOCK_BOOTTIME) if hasattr(time, 'CLOCK_BOOTTIME') else time.monotonic_ns()
+if hasattr(time, 'CLOCK_BOOTTIME'):
+  def boot_ns() -> int:
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME)  # the CAN parser's clock (logMonoTime)
+else:
+  boot_ns = time.monotonic_ns
 
 
 class DashKitFrames:
@@ -75,16 +74,11 @@ class DashKitFrames:
     # blocking reads in this thread only; no FIFO or no dashkitd: try again every second
     while True:
       try:
-        fd = os.open(DASHKIT_FIFO, os.O_RDONLY | os.O_NOCTTY)
-      except OSError:
-        time.sleep(1.0)
-        continue
-      with os.fdopen(fd, 'rb') as f:
-        try:
+        with open(DASHKIT_FIFO, 'rb') as f:
           for line in f:
             cls.parse(line)
-        except OSError:
-          pass
+      except OSError:
+        pass
       time.sleep(1.0)
 
   @classmethod
@@ -141,7 +135,7 @@ class CarStateExt:
 
     cp_ap_party = can_parsers[Bus.ap_party]
     self.update_traffic_control(ret.vEgo, ret_sp, cp_ap_party)
-    self.update_dashkit(ret_sp, cp_ap_party)
+    self.update_dashkit(ret, ret_sp, cp_ap_party)
 
     # wheelspin: rears faster than the fronts (in a turn the fronts run faster)
     w = cp_party.vl["ESP_wheelSpeeds"]
@@ -187,33 +181,29 @@ class CarStateExt:
     else:
       self.ss_since = 0
 
-  def update_dashkit(self, ret_sp: structs.CarStateSP, cp) -> None:
+  def update_dashkit(self, ret: structs.CarState, ret_sp: structs.CarStateSP, cp) -> None:
     DashKitFrames.start()  # from update(): only card runs it
     now = cp._last_update_nanos
-    lanes = DashKitFrames.get(DAS_LANES, now, LANES_FRESH_NS)
+    lanes = DashKitFrames.get(DAS_LANES, now, FRESH_NS)
     ret_sp.dasLanesValid = lanes is not None
     if lanes is not None:
       ret_sp.dasLeftLane, ret_sp.dasRightLane = bool(lanes & 1), bool(lanes & 2)
       ret_sp.dasLaneWidth, ret_sp.dasLanesRaw = 2.0 + 0.3125 * (lanes >> 4 & 15), lanes
-    # raw, for logging
     ret_sp.dasCarLogRaw, ret_sp.dasApDebugRaw, ret_sp.uiMapSpeedRaw, ret_sp.parkAssistRaw = (
       DashKitFrames.get(k, now, RAW_FRESH_NS) or 0 for k in (DAS_CAR_LOG, DAS_AP_DEBUG, UI_MAP_SPEED, PARK_ASSIST))
 
-    # Auto lane change gate: a timer lane change may start only toward a side Tesla offers (DAS_autoLaneChangeState) where
-    # DAS_lanes shows a lane, the raw blind spot warning has been clear >= 2 s and DAS_carLog has had no car within 15 m in
-    # that lane for 3 s (a car alongside drops out of DAS_carLog up to 2.7 s before the blind spot warning picks it up).
-    # No fresh DAS_carLog (DashKit link down): closed both ways. A nudge still changes lanes.
-    das = cp.vl["DAS_status"]
+    # Auto lane change gate, per side: Tesla offers it, DAS_lanes shows a lane, and the blind spot and DAS_carLog's car in that
+    # lane (it drops a car alongside up to 2.7 s before the blind spot warns) have stayed clear. No DAS_carLog: closed.
     lead = DashKitFrames.get('lead', now, CAR_LOG_FRESH_NS)
-    alc = int(das["DAS_autoLaneChangeState"])
-    for i, side in enumerate(("Left", "Right")):
-      if das["DAS_blindSpotRear" + side]:
+    alc = int(cp.vl["DAS_status"]["DAS_autoLaneChangeState"])
+    lanes, bsm = (ret_sp.dasLeftLane, ret_sp.dasRightLane), (ret.leftBlindspot, ret.rightBlindspot)
+    for i in range(2):
+      if bsm[i]:
         self.bsm_t[i] = now
       if lead is not None and 0.0 < (lead >> (28 + 12 * i) & 0xFFF) * 0.0625 < LC_NEAR_M:
         self.near_t[i] = now
-    lanes_ok = (ret_sp.dasLeftLane, ret_sp.dasRightLane) if ret_sp.dasLanesValid else (False, False)
     ret_sp.lcGated = True
-    ret_sp.lcLeftOk, ret_sp.lcRightOk = (lead is not None and lanes_ok[i] and alc in LC_OFFERED[i] and
+    ret_sp.lcLeftOk, ret_sp.lcRightOk = (lead is not None and lanes[i] and alc in LC_OFFERED[i] and
                                          now - self.bsm_t[i] >= LC_BSM_CLEAR_NS and now - self.near_t[i] >= LC_NEAR_CLEAR_NS
                                          for i in range(2))
 
