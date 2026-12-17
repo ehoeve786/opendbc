@@ -133,8 +133,8 @@ class CarStateExt:
         finger_count = 5
 
       if finger_count is not None:
-        ret.buttonEvents = [*create_button_events(self.active_touch_points, prev_active_touch_points,
-                                                  {finger_count: ButtonType.lkas})]
+        ret.buttonEvents = [*ret.buttonEvents, *create_button_events(self.active_touch_points, prev_active_touch_points,
+                                                                     {finger_count: ButtonType.lkas})]
 
       self.update_vehicle_bus(ret_sp, cp_adas)
     cp_party = can_parsers[Bus.party]
