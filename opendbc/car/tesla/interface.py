@@ -21,7 +21,7 @@ class CarInterface(CarInterfaceBase):
 
     ret.steerLimitTimer = 0.4
     ret.steerActuatorDelay = 0.17
-    ret.steerAtStandstill = True
+    ret.steerAtStandstill = False  # the model's curvature at a stop winds the wheel
 
     ret.steerControlType = structs.CarParams.SteerControlType.angle
 
