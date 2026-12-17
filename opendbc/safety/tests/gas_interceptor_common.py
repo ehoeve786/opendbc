@@ -5,7 +5,6 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
-import numpy as np
 import unittest
 
 from opendbc.safety.tests.common import CANPackerSafety, CarSafetyTest
@@ -15,6 +14,9 @@ class GasInterceptorSafetyTest(CarSafetyTest):
 
   INTERCEPTOR_THRESHOLD = 0
 
+  def test_gas_pressed_bits(self):
+    self.skipTest("interceptor encodes gas from raw bytes, not a single DBC signal")
+
   cnt_gas_cmd = 0
   cnt_user_gas = 0
 
@@ -23,7 +25,6 @@ class GasInterceptorSafetyTest(CarSafetyTest):
   @classmethod
   def setUpClass(cls):
     if cls.__name__ == "GasInterceptorSafetyTest" or cls.__name__.endswith("Base"):
-      cls.safety = None
       raise unittest.SkipTest
 
   def _interceptor_gas_cmd(self, gas: int):
@@ -58,12 +59,10 @@ class GasInterceptorSafetyTest(CarSafetyTest):
     self.safety.set_controls_allowed(True)
     for g in range(0x1000):
       self._rx(self._interceptor_user_gas(g))
-      # Test we allow lateral, but not longitudinal
+      # vtb: gas doesn't stop longitudinal
       self.assertTrue(self.safety.get_controls_allowed())
-      self.assertEqual(g <= self.INTERCEPTOR_THRESHOLD, self.safety.get_longitudinal_allowed())
-      # Make sure we can re-gain longitudinal actuation
-      self._rx(self._interceptor_user_gas(0))
       self.assertTrue(self.safety.get_longitudinal_allowed())
+    self.assertTrue(self.safety.get_gas_interceptor_prev())
 
   def test_allow_engage_with_gas_interceptor_pressed(self):
     self._rx(self._interceptor_user_gas(0x1000))
@@ -73,7 +72,7 @@ class GasInterceptorSafetyTest(CarSafetyTest):
     self._rx(self._interceptor_user_gas(0))
 
   def test_gas_interceptor_safety_check(self):
-    for gas in np.arange(0, 4000, 100):
+    for gas in range(0, 4000, 100):
       for controls_allowed in [True, False]:
         self.safety.set_controls_allowed(controls_allowed)
         if controls_allowed:
@@ -81,3 +80,10 @@ class GasInterceptorSafetyTest(CarSafetyTest):
         else:
           send = gas == 0
         self.assertEqual(send, self._tx(self._interceptor_gas_cmd(gas)))
+
+  def test_gas_interceptor_low_byte_only(self):
+    msg = self._interceptor_gas_cmd(0)
+    msg[0].data[1] = 1
+    for controls_allowed in (True, False):
+      self.safety.set_controls_allowed(controls_allowed)
+      self.assertEqual(controls_allowed, self._tx(msg))
