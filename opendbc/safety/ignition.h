@@ -91,10 +91,9 @@ void ignition_can_hook(const CANPacket_t *msg) {
 
     if ((prev_counter_tesla_gear != IGNITION_NO_COUNTER) && (counter == ((prev_counter_tesla_gear + 1U) % 16U))) {
       uint8_t tesla_gear = (msg->data[2] >> 5) & 0x7U;  // DI_gear: 1=P, 2=R, 3=N, 4=D
-      if ((tesla_gear == 2U) || (tesla_gear == 3U) || (tesla_gear == 4U)) {
+      if ((tesla_gear >= 2U) && (tesla_gear <= 4U)) {
         ignition_can = true;
-      }
-      if ((tesla_gear == 1U) && (!tesla_seatbelt_latched || tesla_door_open)) {
+      } else if ((tesla_gear == 1U) && (!tesla_seatbelt_latched || tesla_door_open)) {
         ignition_can = false;
       }
       ignition_can_cnt = 0U;

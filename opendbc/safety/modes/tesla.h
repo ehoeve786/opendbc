@@ -16,11 +16,11 @@
 #define TESLA_VEHICLE_BUS_ADDR_CHECK \
   {.msg = {{0x3DF, 1, 8, 2U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true, .ignore_frequency_check = true}, { 0 }, { 0 }}},    /* UI_status2 */ \
 
-#define TESLA_STEERING_DISENGAGE_TORQUE 500  // cNm
+#define TESLA_STEERING_DISENGAGE_TORQUE 500  // cNm, mirrors STEER_DISENGAGE_THRESHOLD in car/tesla/values.py
 
 static uint8_t tesla_get_counter(const CANPacket_t *msg) {
-  // default: 0x257, 0x118, 0x145, 0x286, 0x311
-  // Signal: DI_speedCounter, DI_systemStatusCounter, ESP_statusCounter, DI_locStatusCounter, UI_warningCounter
+  // default: 0x257, 0x145, 0x286, 0x311
+  // Signal: DI_speedCounter, ESP_statusCounter, DI_locStatusCounter, UI_warningCounter
   uint8_t cnt = msg->data[1] & 0x0FU;
   if (msg->addr == 0x2b9U) {
     // Signal: DAS_controlCounter
@@ -42,8 +42,8 @@ static uint8_t tesla_get_counter(const CANPacket_t *msg) {
 }
 
 static uint32_t tesla_get_checksum_byte(const uint32_t addr) {
-  // default: 0x257, 0x118, 0x145, 0x286, 0x311
-  // Signal: DI_speedChecksum, DI_systemStatusChecksum, ESP_statusChecksum, DI_locStatusChecksum, UI_warningChecksum
+  // default: 0x257, 0x145, 0x286, 0x311
+  // Signal: DI_speedChecksum, ESP_statusChecksum, DI_locStatusChecksum, UI_warningChecksum
   uint32_t checksum_byte = 0U;
   if ((addr == 0x370U) || (addr == 0x2b9U) || (addr == 0x155U)) {
     // Signal: EPAS3S_sysStatusChecksum, DAS_controlChecksum, ESP_wheelRotationChecksum
@@ -82,18 +82,6 @@ static bool tesla_get_quality_flag_valid(const CANPacket_t *msg) {
     valid = (user_brake_status != 0U) && (user_brake_status != 3U);  // ESP_driverBrakeApply=NotInit_orOff, Faulty_SNA
   }
   return valid;
-}
-
-static int tesla_get_steer_ctrl_type(const int ctrl_type) {
-  int steer_ctrl_type = ctrl_type;
-  if (safety_setup.tesla_fsd_14) {
-    if (ctrl_type == 1) {
-      steer_ctrl_type = 2;
-    } else {
-      steer_ctrl_type = 1;
-    }
-  }
-  return steer_ctrl_type;
 }
 
 static void tesla_latch_rising_edge(bool now, bool *prev, bool *latched, bool engaged) {
@@ -228,7 +216,7 @@ static bool tesla_tx_hook(const CANPacket_t *msg) {
     // We use 1/10 deg as a unit here
     int desired_angle = from_offset(GET_BYTES_BE(msg, 0, 2) & 0x7FFFU, 16384);
     uint8_t steer_control_type = msg->data[2] >> 5;  // DAS_steeringControlType
-    const int angle_ctrl_type = tesla_get_steer_ctrl_type(1);
+    const int angle_ctrl_type = safety_setup.tesla_fsd_14 ? 2 : 1;  // FSD 14 swaps the angle control type value
     bool steer_control_enabled = steer_control_type == (uint8_t)angle_ctrl_type;  // ANGLE_CONTROL
 
     if (steer_angle_cmd_checks_vm(desired_angle, steer_control_enabled, TESLA_STEERING_LIMITS, TESLA_STEERING_PARAMS)) {

@@ -453,66 +453,44 @@ class TestTeslaIgnition(common.SafetyTestBase):
                                             "buckleStatus": 1 if buckled else 0,
                                             "anyDoorOpen": 1 if door_open else 0})
 
-  # DI_gear=4 (D) -> ignition on (counter-gated)
-  def test_ignition_on_drive(self):
-    for i in range(16):
+  def _power_msg(self, counter, power_state):
+    return self.packer.make_can_msg_safety("VCFRONT_LVPowerState", 0,
+                                           {"VCFRONT_LVPowerStateCounter": counter,
+                                            "VCFRONT_vehiclePowerState": power_state})
+
+  def test_ignition_on_drive_gears(self):
+    # DI_gear: 2=R, 3=N, 4=D -> ignition on, only once the counter follows the previous msg
+    for gear in (2, 3, 4):
+      for i in range(16):
+        self.safety.init_tests()
+        self.safety.ignition_can_hook(self._gear_msg(i, gear))
+        self.assertFalse(self.safety.get_ignition_can())
+        self.safety.ignition_can_hook(self._gear_msg((i + 1) % 16, gear))
+        self.assertTrue(self.safety.get_ignition_can(), (gear, i))
+
+  def test_ignition_park(self):
+    # Park turns ignition off only with the seatbelt unlatched or a door open
+    for buckled, door_open, ignition in ((True, False, True), (False, False, False), (True, True, False), (False, True, False)):
       self.safety.init_tests()
-      self.safety.ignition_can_hook(self._gear_msg(i, 4))
-      self.assertFalse(self.safety.get_ignition_can())
-      self.safety.ignition_can_hook(self._gear_msg((i + 1) % 16, 4))
+      self.safety.ignition_can_hook(self._ui_msg(0, buckled, door_open))
+      self.safety.ignition_can_hook(self._ui_msg(1, buckled, door_open))
+      self.safety.ignition_can_hook(self._gear_msg(2, 4))
+      self.safety.ignition_can_hook(self._gear_msg(3, 4))
       self.assertTrue(self.safety.get_ignition_can())
+      self.safety.ignition_can_hook(self._gear_msg(4, 1))
+      self.safety.ignition_can_hook(self._gear_msg(5, 1))
+      self.assertEqual(ignition, self.safety.get_ignition_can(), (buckled, door_open))
 
-  def test_ignition_on_reverse(self):
-    self.safety.ignition_can_hook(self._gear_msg(0, 2))
-    self.assertFalse(self.safety.get_ignition_can())
-    self.safety.ignition_can_hook(self._gear_msg(1, 2))
-    self.assertTrue(self.safety.get_ignition_can())
-
-  def test_ignition_on_neutral(self):
-    self.safety.ignition_can_hook(self._gear_msg(0, 3))
-    self.assertFalse(self.safety.get_ignition_can())
-    self.safety.ignition_can_hook(self._gear_msg(1, 3))
-    self.assertTrue(self.safety.get_ignition_can())
-
-  def test_ignition_off_park_seatbelt_latched_door_closed(self):
-    self.safety.ignition_can_hook(self._ui_msg(0, True, False))
-    self.safety.ignition_can_hook(self._ui_msg(1, True, False))
-    self.safety.ignition_can_hook(self._gear_msg(2, 4))
-    self.safety.ignition_can_hook(self._gear_msg(3, 4))
-    self.assertTrue(self.safety.get_ignition_can())
-    self.safety.ignition_can_hook(self._gear_msg(4, 1))
-    self.safety.ignition_can_hook(self._gear_msg(5, 1))
-    self.assertTrue(self.safety.get_ignition_can())
-
-  def test_ignition_off_park_unlatched(self):
-    self.safety.ignition_can_hook(self._gear_msg(0, 4))
-    self.safety.ignition_can_hook(self._gear_msg(1, 4))
-    self.assertTrue(self.safety.get_ignition_can())
-    self.safety.ignition_can_hook(self._ui_msg(2, False, False))
-    self.safety.ignition_can_hook(self._ui_msg(3, False, False))
-    self.safety.ignition_can_hook(self._gear_msg(4, 1))
-    self.safety.ignition_can_hook(self._gear_msg(5, 1))
-    self.assertFalse(self.safety.get_ignition_can())
-
-  def test_ignition_off_park_door_open(self):
-    self.safety.ignition_can_hook(self._gear_msg(0, 4))
-    self.safety.ignition_can_hook(self._gear_msg(1, 4))
-    self.assertTrue(self.safety.get_ignition_can())
-    self.safety.ignition_can_hook(self._ui_msg(2, True, True))
-    self.safety.ignition_can_hook(self._ui_msg(3, True, True))
-    self.safety.ignition_can_hook(self._gear_msg(4, 1))
-    self.safety.ignition_can_hook(self._gear_msg(5, 1))
-    self.assertFalse(self.safety.get_ignition_can())
-
-  def test_ignition_off_park_door_open_unlatched(self):
-    self.safety.ignition_can_hook(self._gear_msg(0, 4))
-    self.safety.ignition_can_hook(self._gear_msg(1, 4))
-    self.assertTrue(self.safety.get_ignition_can())
-    self.safety.ignition_can_hook(self._ui_msg(2, False, True))
-    self.safety.ignition_can_hook(self._ui_msg(3, False, True))
-    self.safety.ignition_can_hook(self._gear_msg(4, 1))
-    self.safety.ignition_can_hook(self._gear_msg(5, 1))
-    self.assertFalse(self.safety.get_ignition_can())
+  def test_wake_on_can(self):
+    # VCFRONT_vehiclePowerState other than OFF wakes the panda; it never sets ignition
+    for power_state in range(4):
+      self.safety.init_tests()
+      self.safety.wake_on_can = False
+      self.safety.ignition_can_hook(self._power_msg(0, power_state))
+      self.assertFalse(self.safety.wake_on_can)
+      self.safety.ignition_can_hook(self._power_msg(1, power_state))
+      self.assertEqual(power_state != 0, self.safety.wake_on_can, power_state)
+      self.assertFalse(self.safety.get_ignition_can())
 
 
 class TestTeslaVehicleBusSafety(TestTeslaSafetyBase):
