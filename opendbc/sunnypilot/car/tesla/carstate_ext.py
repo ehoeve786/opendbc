@@ -4,6 +4,8 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import threading
+import time
 from enum import StrEnum
 
 from opendbc.car import Bus, create_button_events, structs
@@ -37,6 +39,69 @@ FRESH_NS = 5e8  # a frame older than this is stale
 LIGHT_COLORS = (1, 2, 3)  # red, green, yellow
 STOP_SIGN_TYPES = (2, 14)  # stop sign, all-way stop
 
+# Chassis-bus frames the comma can't see, from the DashKit: dashkitd writes them to this FIFO as "F,<id>,<hex>" lines
+DASHKIT_FIFO = '/tmp/dashkit_f'
+DAS_LANES, DAS_CAR_LOG, DAS_AP_DEBUG, UI_MAP_SPEED, PARK_ASSIST = 0x239, 0x5D9, 0x247, 0x2F8, 0x34B
+RAW_FRESH_NS = 2e9  # DAS_carLog's lead page repeats every ~1.7 s
+CAR_LOG_FRESH_NS = 2.5e9
+# auto lane change gate: DAS_autoLaneChangeState values that offer each side (only left / only right, both)
+LC_OFFERED = ((6, 8), (7, 8))
+LC_BSM_CLEAR_NS = 2e9
+LC_NEAR_M = 15.0
+LC_NEAR_CLEAR_NS = 3e9
+
+
+if hasattr(time, 'CLOCK_BOOTTIME'):
+  def boot_ns() -> int:
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME)  # the CAN parser's clock (logMonoTime)
+else:
+  boot_ns = time.monotonic_ns
+
+
+class DashKitFrames:
+  """Latest DashKit frames by id, as (data as little-endian int, boot ns); 'lead' is DAS_carLog's lead / next-lane page."""
+  frames: dict = {}
+  reader: threading.Thread | None = None
+
+  @classmethod
+  def start(cls) -> None:
+    if cls.reader is None:
+      cls.reader = threading.Thread(target=cls.read, daemon=True)
+      cls.reader.start()
+
+  @classmethod
+  def read(cls) -> None:
+    # blocking reads in this thread only; no FIFO or no dashkitd: try again every second
+    while True:
+      try:
+        with open(DASHKIT_FIFO, 'rb') as f:
+          for line in f:
+            cls.parse(line)
+      except OSError:
+        pass
+      time.sleep(1.0)
+
+  @classmethod
+  def parse(cls, line: bytes, t: int | None = None) -> None:
+    p = line.strip().split(b',')
+    if len(p) != 3 or p[0] != b'F' or len(p[2]) > 16:
+      return
+    try:
+      k, v = int(p[1], 16), int.from_bytes(bytes.fromhex(p[2].decode()), 'little')
+    except ValueError:
+      return
+    if k in (DAS_LANES, DAS_CAR_LOG) and len(p[2]) != 16:  # a cut line
+      return
+    t = boot_ns() if t is None else t
+    cls.frames[k] = (v, t)
+    if k == DAS_CAR_LOG and v & 15 == 4:
+      cls.frames['lead'] = (v, t)
+
+  @classmethod
+  def get(cls, k, now: int, fresh_ns: float):
+    f = cls.frames.get(k)
+    return f[0] if f is not None and now - f[1] < fresh_ns else None
+
 
 class CarStateExt:
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP):
@@ -46,6 +111,8 @@ class CarStateExt:
     self.active_touch_points = 0
     self.tl = self.line = None  # DAS_road: (light, frame ns) and (stop line m, frame ns, control type)
     self.ss_since = self.ss_last = 0
+    self.bsm_t, self.near_t = [0, 0], [0, 0]  # last blind spot warning / DAS_carLog car near, per side (ns)
+    self.dashkit_seen = False  # the lane change gate applies once DashKit frames have come
 
   def update(self, ret: structs.CarState, ret_sp: structs.CarStateSP, can_parsers: dict[StrEnum, CANParser]) -> None:
     if self.CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS:
@@ -71,6 +138,7 @@ class CarStateExt:
 
     cp_ap_party = can_parsers[Bus.ap_party]
     self.update_traffic_control(ret.vEgo, ret_sp, cp_ap_party)
+    self.update_dashkit(ret, ret_sp, cp_ap_party)
 
     # wheelspin: rears faster than the fronts (in a turn the fronts run faster)
     w = cp_party.vl["ESP_wheelSpeeds"]
@@ -115,6 +183,34 @@ class CarStateExt:
       ret_sp.controlType = self.line[2]
     else:
       self.ss_since = 0
+
+  def update_dashkit(self, ret: structs.CarState, ret_sp: structs.CarStateSP, cp) -> None:
+    DashKitFrames.start()  # from update(): only card runs it
+    now = cp._last_update_nanos
+    lanes = DashKitFrames.get(DAS_LANES, now, FRESH_NS)
+    ret_sp.dasLanesValid = lanes is not None
+    if lanes is not None:
+      ret_sp.dasLeftLane, ret_sp.dasRightLane = bool(lanes & 1), bool(lanes & 2)
+      ret_sp.dasLaneWidth, ret_sp.dasLanesRaw = 2.0 + 0.3125 * (lanes >> 4 & 15), lanes
+    ret_sp.dasCarLogRaw, ret_sp.dasApDebugRaw, ret_sp.uiMapSpeedRaw, ret_sp.parkAssistRaw = (
+      DashKitFrames.get(k, now, RAW_FRESH_NS) or 0 for k in (DAS_CAR_LOG, DAS_AP_DEBUG, UI_MAP_SPEED, PARK_ASSIST))
+
+    # Auto lane change gate, per side: Tesla offers it, DAS_lanes shows a lane, and the blind spot and DAS_carLog's car in that
+    # lane (it drops a car alongside up to 2.7 s before the blind spot warns) have stayed clear. Once the DashKit has been
+    # seen, no DAS_carLog closes it; a car without one keeps stock lane changes.
+    lead = DashKitFrames.get('lead', now, CAR_LOG_FRESH_NS)
+    alc = int(cp.vl["DAS_status"]["DAS_autoLaneChangeState"])
+    lanes, bsm = (ret_sp.dasLeftLane, ret_sp.dasRightLane), (ret.leftBlindspot, ret.rightBlindspot)
+    for i in range(2):
+      if bsm[i]:
+        self.bsm_t[i] = now
+      if lead is not None and 0.0 < (lead >> (28 + 12 * i) & 0xFFF) * 0.0625 < LC_NEAR_M:
+        self.near_t[i] = now
+    self.dashkit_seen = self.dashkit_seen or lead is not None
+    ret_sp.lcGated = self.dashkit_seen
+    ret_sp.lcLeftOk, ret_sp.lcRightOk = (lead is not None and lanes[i] and alc in LC_OFFERED[i] and
+                                         now - self.bsm_t[i] >= LC_BSM_CLEAR_NS and now - self.near_t[i] >= LC_NEAR_CLEAR_NS
+                                         for i in range(2))
 
   def line_dist(self, t: int, v_ego: float) -> float:
     # held stop line distance, dead-reckoned to time t (ns)
