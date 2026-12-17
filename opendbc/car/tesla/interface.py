@@ -40,7 +40,8 @@ class CarInterface(CarInterfaceBase):
     if alpha_long:
       ret.openpilotLongitudinalControl = True
       ret.safetyConfigs[0].safetyParam |= TeslaSafetyFlags.LONG_CONTROL.value
-      # minimum accel when pulling away from a stop, until vEgoStarting
+      # pull away from a stop with at least startAccel until vEgoStarting
+      ret.startingState = True
       ret.startAccel = 1.0
       ret.vEgoStarting = 1.0
 
