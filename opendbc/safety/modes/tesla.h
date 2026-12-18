@@ -110,7 +110,7 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
     safety.steering_disengage = (torsion_bar_torque > TESLA_STEERING_DISENGAGE_TORQUE) || (torsion_bar_torque < -TESLA_STEERING_DISENGAGE_TORQUE) ||
                                 ((eac_status == 0U) && (eac_error_code == 9U));
 
-    // The EPS drops angle control at hands on level 3. Steering pauses until the driver lets go, controls stay allowed
+    // Hands on level 3: the EPS drops angle control. Block angle commands, keep controls allowed
     safety.tesla_hands_on_pause = hands_on_level >= 3U;
   }
 

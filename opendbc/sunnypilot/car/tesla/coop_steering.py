@@ -35,7 +35,7 @@ STEER_OVERRIDE_TARGET_ANGLE_MAX = CarControllerParams.ANGLE_LIMITS.STEER_ANGLE_M
 # override angle ramp control
 STEER_OVERRIDE_DELTA_GAIN_LIMIT = 125 # deg/s/Nm
 STEER_OVERRIDE_DELTA_GAIN_LIMIT_CENTERING = CoopSteeringCarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE / DT_LAT_CTRL / STEER_OVERRIDE_TORQUE_RANGE
-STEER_OVERRIDE_RELEASE_JERK = 1.0 # m/s^3 - limits the return to the planned angle while the driver is not steering back
+STEER_OVERRIDE_RELEASE_JERK = 1.0 # m/s^3 - hands-off return to the planned angle
 
 # at low speed the holding torque stops growing with the angle, so a hand-made turn stays below the EPS hands_on_level=3 torque
 STEER_OVERRIDE_MAX_HOLD_TORQUE_BP = [5., 12.] # m/s - no cap from the last breakpoint
@@ -44,7 +44,7 @@ STEER_OVERRIDE_MAX_HOLD_TORQUE_V = [0.55, STEER_OVERRIDE_TORQUE_RANGE] # Nm abov
 # torque of a hand resting on the wheel - learned and removed so the deadzone stays centered on it
 STEER_REST_TORQUE_MAX = 0.3 # Nm - below the deadzone
 STEER_REST_TORQUE_TAU = 30. # s
-STEER_REST_TORQUE_SPEED_BP = [3., 8.] # m/s - fades in with speed, learned above
+STEER_REST_TORQUE_SPEED_BP = [3., 8.] # m/s - removal fades in over this range, learning only above it
 
 
 CoopSteeringDataSP = namedtuple("CoopSteeringDataSP",
@@ -58,7 +58,7 @@ def get_steer_from_lat_accel(lat_accel, vEgo: float, VM: VehicleModel):
 
 def apply_bounds(signal: float, limit: float) -> float:
   """Limit input to a range."""
-  return float(np.clip(signal, -limit, limit))
+  return float(min(max(signal, -limit), limit))
 
 
 def apply_deadzone(signal: float, deadzone: float) -> float:

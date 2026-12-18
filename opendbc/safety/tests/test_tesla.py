@@ -13,6 +13,7 @@ import opendbc.safety.tests.common as common
 from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.safety.tests.common import CANPackerSafety, away_round, round_speed, speeds_within_delta
 
+from opendbc.sunnypilot.car.tesla.hands_on_pause import HANDS_ON_PAUSE_LEVEL
 from opendbc.sunnypilot.car.tesla.values import TeslaSafetyFlagsSP
 
 MSG_DAS_steeringControl = 0x488
@@ -194,9 +195,9 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
       self.assertFalse(self.safety.get_steering_disengage_prev())
 
   def test_hands_on_pause(self):
-    # The EPS drops angle control at hands on level 3. Steering is blocked until the level drops, controls stay allowed
+    # Steering is blocked until the level drops, controls stay allowed
     for hands_on_level in range(4):
-      should_pause = hands_on_level >= 3
+      should_pause = hands_on_level >= HANDS_ON_PAUSE_LEVEL
       self.safety.set_controls_allowed(True)
       self._reset_angle_measurement(0)
 
@@ -219,7 +220,7 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
     self._reset_angle_measurement(angle_meas)
     max_angle_delta = get_max_angle_delta_vm(speed, self.VM, CarControllerParams)
 
-    self.assertTrue(self._rx(self._angle_meas_msg(angle_meas, hands_on_level=3)))
+    self.assertTrue(self._rx(self._angle_meas_msg(angle_meas, hands_on_level=HANDS_ON_PAUSE_LEVEL)))
     for angle in np.arange(angle_meas, angle_meas + 20, 0.9 * max_angle_delta):
       self.assertFalse(self._tx(self._angle_cmd_msg(angle, True)))
 
