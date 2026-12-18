@@ -35,13 +35,13 @@ STEER_OVERRIDE_TARGET_ANGLE_MAX = CarControllerParams.ANGLE_LIMITS.STEER_ANGLE_M
 # override angle ramp control
 STEER_OVERRIDE_DELTA_GAIN_LIMIT = 125 # deg/s/Nm
 STEER_OVERRIDE_DELTA_GAIN_LIMIT_CENTERING = CoopSteeringCarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE / DT_LAT_CTRL / STEER_OVERRIDE_TORQUE_RANGE
-STEER_OVERRIDE_RELEASE_JERK = 1.0 # m/s^3 - hands-off return to the planned angle
+STEER_OVERRIDE_RELEASE_JERK = 1.7 # m/s^3 - hands-off return to the planned angle, like a typical hand-driven turn exit
 
 # at low speed the holding torque stops growing with the angle, so a hand-made turn stays below the EPS hands_on_level=3 torque
 STEER_OVERRIDE_MAX_HOLD_TORQUE_BP = [5., 12.] # m/s - no cap from the last breakpoint
 STEER_OVERRIDE_MAX_HOLD_TORQUE_V = [0.55, STEER_OVERRIDE_TORQUE_RANGE] # Nm above the deadzone
 
-# torque of a hand resting on the wheel - learned and removed so the deadzone stays centered on it
+# torque of a hand resting on the wheel - learned and removed, which widens the deadzone on that side only
 STEER_REST_TORQUE_MAX = 0.3 # Nm - below the deadzone
 STEER_REST_TORQUE_TAU = 30. # s
 STEER_REST_TORQUE_SPEED_BP = [3., 8.] # m/s - removal fades in over this range, learning only above it
@@ -124,7 +124,9 @@ class RestTorqueLearner:
     if vEgo > STEER_REST_TORQUE_SPEED_BP[-1] and abs(driver_torque) < STEER_OVERRIDE_MIN_TORQUE + STEER_REST_TORQUE_MAX:
       self.rest_torque += (driver_torque - self.rest_torque) * DT_LAT_CTRL / STEER_REST_TORQUE_TAU
       self.rest_torque = apply_bounds(self.rest_torque, STEER_REST_TORQUE_MAX)
-    return driver_torque - self.rest_torque * float(np.interp(vEgo, STEER_REST_TORQUE_SPEED_BP, [0., 1.]))
+    rest_torque = self.rest_torque * float(np.interp(vEgo, STEER_REST_TORQUE_SPEED_BP, [0., 1.]))
+    # only ever reduces the torque, so a wrong estimate can't steer
+    return driver_torque - min(max(driver_torque, min(rest_torque, 0.)), max(rest_torque, 0.))
 
 
 class CoopSteeringCarController:
@@ -147,22 +149,25 @@ class CoopSteeringCarController:
     """
     Update angle_override toward the driver torque target subject to torque-based rate limits.
     """
-    # Target angle
     driver_torque_with_deadzone = apply_deadzone(driver_torque, STEER_OVERRIDE_MIN_TORQUE)
     torque_to_angle = get_override_torque_to_angle(vEgo, VM, STEER_OVERRIDE_MAX_LAT_ACCEL)
-    max_holding_torque = get_max_holding_torque(vEgo)
+
+    # Holding torque for centering and driving steering override rate determination
+    if abs(vEgo) > 0.1:
+      max_holding_torque = get_max_holding_torque(vEgo)
+      holding_torque = apply_bounds(self.angle_override / torque_to_angle, max_holding_torque)
+    else:
+      # nothing centers the wheel at standstill, so the target angle has to stay the stop
+      max_holding_torque = math.inf
+      holding_torque = 0
+
+    # Target angle
     if abs(driver_torque_with_deadzone) > max_holding_torque:
       # more than the holding torque keeps the wheel turning with the hand
       angle_override_target = math.copysign(STEER_OVERRIDE_TARGET_ANGLE_MAX, driver_torque_with_deadzone)
     else:
       angle_override_target = driver_torque_with_deadzone * torque_to_angle
     target_error = angle_override_target - self.angle_override
-
-    # Holding torque for centering and driving steering override rate determination
-    if abs(vEgo) > 0.1:
-      holding_torque = apply_bounds(self.angle_override / torque_to_angle, max_holding_torque)
-    else:
-      holding_torque = 0
 
     hold_torque_delta = driver_torque_with_deadzone - holding_torque
 

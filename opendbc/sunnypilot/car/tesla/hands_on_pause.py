@@ -16,8 +16,10 @@ class HandsOnPause:
     self.paused = False
     self.hands_off_frames = 0
 
-  def update(self, hands_on_level: int, steering_pressed: bool) -> bool:
-    if hands_on_level >= HANDS_ON_PAUSE_LEVEL:
+  def update(self, lat_requested: bool, hands_on_level: int, steering_pressed: bool) -> bool:
+    if not lat_requested:
+      self.paused = False
+    elif hands_on_level >= HANDS_ON_PAUSE_LEVEL:
       self.paused = True
       self.hands_off_frames = 0
     elif self.paused:
