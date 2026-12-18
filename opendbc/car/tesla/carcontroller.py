@@ -7,6 +7,7 @@ from opendbc.car.tesla.teslacan import TeslaCAN
 from opendbc.car.tesla.values import CarControllerParams
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController
+from opendbc.sunnypilot.car.tesla.hands_on_pause import HandsOnPause
 
 
 def get_safety_CP():
@@ -20,6 +21,7 @@ class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP, CP_SP):
     CarControllerBase.__init__(self, dbc_names, CP, CP_SP)
     self.coop_steer = CoopSteeringCarController()
+    self.hands_on_pause = HandsOnPause()
     self.apply_angle_last = 0
     self.lat_active = False
     self.packer = CANPacker(dbc_names[Bus.party])
@@ -35,7 +37,9 @@ class CarController(CarControllerBase):
     # Wait until the override condition clears before steering
     # Canceling is done on rising edge of CS.out.steeringDisengage and is handled generically with CC.cruiseControl.cancel
     # Tesla angle signals are filtered - block engagement on high rate to avoid commanding a lagging value on entry.
-    self.lat_active = (CC.latActive and not CS.out.steeringDisengage
+    # A firm hold on the wheel (hands on level 3) only pauses steering until the driver lets go.
+    paused = self.hands_on_pause.update(CS.hands_on_level, CS.out.steeringPressed)
+    self.lat_active = (CC.latActive and not CS.out.steeringDisengage and not paused
                        and (self.lat_active or abs(CS.out.steeringRateDeg) < 40.0))
 
     if self.frame % 2 == 0:

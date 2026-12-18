@@ -347,6 +347,7 @@ typedef struct {
   // Only Summon is currently supported due to Autopark not setting Autopark state properly
   bool tesla_autopark;
   bool tesla_autopark_prev;
+  bool tesla_hands_on_pause;  // EPAS hands on level 3, no angle control until it drops
 
   bool volkswagen_set_button_prev;
   bool volkswagen_resume_button_prev;

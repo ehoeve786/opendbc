@@ -76,10 +76,10 @@ class CarState(CarStateBase, CarStateExt):
     ret.steerFaultPermanent = eac_status == "EAC_FAULT"
     ret.steerFaultTemporary = eac_status == "EAC_INHIBITED"
 
-    # Tesla EPS enforces steering disengagement on union of handsOnLevel (slow overrides) and high angle rate faults (fast overrides, high speed)
+    # Disengage on a hard override or a high angle rate fault (fast overrides, high speed)
+    # handsOnLevel 3 (slow overrides) only pauses steering in the car controller
     eac_error_code = self.can_define.dv["EPAS3S_sysStatus"]["EPAS3S_eacErrorCode"].get(int(epas_status["EPAS3S_eacErrorCode"]), None)
-    eps_disengages = self.hands_on_level >= 3 or (eac_status == "EAC_INHIBITED" and
-                                                         eac_error_code == "EAC_ERROR_HIGH_ANGLE_RATE_SAFETY")
+    eps_disengages = eac_status == "EAC_INHIBITED" and eac_error_code == "EAC_ERROR_HIGH_ANGLE_RATE_SAFETY"
     ret.steeringDisengage = eps_disengages or abs(ret.steeringTorque) > STEER_DISENGAGE_THRESHOLD
 
     # Cruise state

@@ -157,14 +157,14 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
         self.assertEqual(self.safety.get_controls_allowed(), within_delta)
 
   def test_steering_wheel_disengage(self):
-    # Tesla disengages when the user forcibly overrides the locked-in angle steering control
-    # Either when the hands on level is high, or if there is a high angle rate fault
+    # Tesla disengages on a high angle rate fault, when the user overrides the locked-in angle steering control quickly
+    # A high hands on level only pauses steering, see test_hands_on_pause
     for hands_on_level in range(4):
       for eac_status in range(8):
         for eac_error_code in range(16):
           self.safety.set_controls_allowed(True)
 
-          should_disengage = hands_on_level >= 3 or (eac_status == 0 and eac_error_code == 9)
+          should_disengage = eac_status == 0 and eac_error_code == 9
           self.assertTrue(self._rx(self._angle_meas_msg(0, hands_on_level=hands_on_level, eac_status=eac_status,
                                                         eac_error_code=eac_error_code)))
           self.assertNotEqual(should_disengage, self.safety.get_controls_allowed())
@@ -192,6 +192,40 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
       self.assertTrue(self._rx(self._angle_meas_msg(0)))
       self.assertNotEqual(should_disengage, self.safety.get_controls_allowed())
       self.assertFalse(self.safety.get_steering_disengage_prev())
+
+  def test_hands_on_pause(self):
+    # The EPS drops angle control at hands on level 3. Steering is blocked until the level drops, controls stay allowed
+    for hands_on_level in range(4):
+      should_pause = hands_on_level >= 3
+      self.safety.set_controls_allowed(True)
+      self._reset_angle_measurement(0)
+
+      self.assertTrue(self._rx(self._angle_meas_msg(0, hands_on_level=hands_on_level)))
+      self.assertTrue(self.safety.get_controls_allowed())
+      self.assertEqual(not should_pause, self._tx(self._angle_cmd_msg(0, True)))
+      self.assertTrue(self._tx(self._angle_cmd_msg(0, False)))
+      self.assertTrue(self.safety.get_controls_allowed())
+
+      # Recovers as soon as the level drops
+      self.assertTrue(self._rx(self._angle_meas_msg(0)))
+      self.assertTrue(self._tx(self._angle_cmd_msg(0, True)))
+
+  def test_hands_on_pause_resumes_from_measured_angle(self):
+    # Commands blocked during the pause must not move the angle that the rate limits start from
+    speed = 10.
+    angle_meas = 10.
+    self.safety.set_controls_allowed(True)
+    self._reset_speed_measurement(speed + 1)  # safety fudges the speed
+    self._reset_angle_measurement(angle_meas)
+    max_angle_delta = get_max_angle_delta_vm(speed, self.VM, CarControllerParams)
+
+    self.assertTrue(self._rx(self._angle_meas_msg(angle_meas, hands_on_level=3)))
+    for angle in np.arange(angle_meas, angle_meas + 20, 0.9 * max_angle_delta):
+      self.assertFalse(self._tx(self._angle_cmd_msg(angle, True)))
+
+    self.assertTrue(self._rx(self._angle_meas_msg(angle_meas)))
+    self.assertFalse(self._tx(self._angle_cmd_msg(angle_meas + 20, True)))
+    self.assertTrue(self._tx(self._angle_cmd_msg(angle_meas, True)))
 
   def test_cruise_states(self):
     for state in range(8):

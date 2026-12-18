@@ -106,10 +106,12 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
     const uint8_t eac_status = msg->data[6] >> 5;  // EPAS3S_eacStatus
     const uint8_t eac_error_code = msg->data[2] >> 4;  // EPAS3S_eacErrorCode
 
-    // Disengage on user override, or if high angle rate fault from user overriding extremely quickly
-    safety.steering_disengage = (hands_on_level >= 3U) ||
-                                (torsion_bar_torque > TESLA_STEERING_DISENGAGE_TORQUE) || (torsion_bar_torque < -TESLA_STEERING_DISENGAGE_TORQUE) ||
+    // Disengage on a hard user override, or if high angle rate fault from user overriding extremely quickly
+    safety.steering_disengage = (torsion_bar_torque > TESLA_STEERING_DISENGAGE_TORQUE) || (torsion_bar_torque < -TESLA_STEERING_DISENGAGE_TORQUE) ||
                                 ((eac_status == 0U) && (eac_error_code == 9U));
+
+    // The EPS drops angle control at hands on level 3. Steering pauses until the driver lets go, controls stay allowed
+    safety.tesla_hands_on_pause = hands_on_level >= 3U;
   }
 
   if (msg_matches(msg, 0x3DFU, 1U)) {
@@ -232,6 +234,12 @@ static bool tesla_tx_hook(const CANPacket_t *msg) {
     if (safety.tesla_stock_lkas) {
       // Don't allow any steering commands while car-initiated steering is active
       violation = true;
+    }
+
+    if (safety.tesla_hands_on_pause && steer_control_enabled) {
+      // No angle control while the driver is steering, and it must resume from the measured angle
+      violation = true;
+      safety.desired_angle_last = safety_clamp_int(safety.angle_meas.values[0], -TESLA_STEERING_LIMITS.max_angle, TESLA_STEERING_LIMITS.max_angle);
     }
   }
 
