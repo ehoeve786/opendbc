@@ -97,6 +97,8 @@ void ignition_can_hook(const CANPacket_t *msg) {
         ignition_can = true;
       } else if ((tesla_gear == 1U) && (!tesla_seatbelt_latched || tesla_door_open)) {
         ignition_can = false;
+      } else {
+        // Park with the belt on and the doors shut, or an unknown gear: no change
       }
       ignition_can_cnt = 0U;
     }
