@@ -11,7 +11,7 @@ from dataclasses import replace
 
 from opendbc.car import structs, rate_limit, DT_CTRL
 from opendbc.car.vehicle_model import VehicleModel
-from opendbc.car.lateral import apply_steer_angle_limits_vm
+from opendbc.car.lateral import apply_steer_angle_limits_vm, get_max_angle_delta_vm
 from opendbc.car.tesla.values import CarControllerParams
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
@@ -197,7 +197,7 @@ class CoopSteeringCarController:
       sat_error = apply_bounds(sat_error, abs(self.angle_override))
       self.angle_override -= sat_error
 
-  def resume_steer_desired_rate_limit(self, lat_active: bool, apply_angle: float) -> float:
+  def resume_steer_desired_rate_limit(self, lat_active: bool, apply_angle: float, v_ego_raw: float, VM: VehicleModel) -> float:
     """Limits steering wheel acceleration when resuming steering"""
     if not lat_active:
       # reset and bypass
@@ -207,6 +207,8 @@ class CoopSteeringCarController:
 
     angle_rate_delta_lim = self.resume_rate_limiter_delta.update(CarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE,
                                                          STEER_RESUME_RATE_LIMIT_RAMP_RATE * DT_LAT_CTRL**2)
+    # catching up with apply_angle never steps past the jerk limit panda safety checks each frame against
+    angle_rate_delta_lim = min(angle_rate_delta_lim, get_max_angle_delta_vm(max(v_ego_raw, 1), VM, CarControllerParams))
     apply_angle_lim = self.resume_rate_limiter.update(apply_angle, angle_rate_delta_lim)
     return apply_angle_lim
 
@@ -214,7 +216,7 @@ class CoopSteeringCarController:
     angle_coop_enabled = CP_SP.flags & TeslaFlagsSP.COOP_STEERING.value
 
     # avoid sudden rotation on engagement
-    apply_angle = self.resume_steer_desired_rate_limit(lat_active, apply_angle)
+    apply_angle = self.resume_steer_desired_rate_limit(lat_active, apply_angle, CS.out.vEgoRaw, VM)
 
     if not lat_active or not angle_coop_enabled:
       self.reset_override_state(apply_angle)
