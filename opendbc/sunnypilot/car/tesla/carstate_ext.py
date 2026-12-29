@@ -86,7 +86,7 @@ class DashKitFrames:
     while True:
       try:
         with open(DASHKIT_FIFO, 'rb') as f:
-          for line in f:
+          while line := f.readline(64):  # a frame line is under 30 bytes: never buffer an endless one
             cls.parse(line)
       except OSError:
         pass

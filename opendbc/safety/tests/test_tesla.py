@@ -637,6 +637,14 @@ class TestTeslaIgnition(common.SafetyTestBase):
         self.safety.ignition_can_hook(msg)
         self.assertEqual(prev, self.safety.get_ignition_can())
 
+  def test_belt_and_power_skipped_counter(self):
+    self.safety.init_tests()
+    for msg in (self._ui_msg(0, True, False), self._ui_msg(1, True, False), self._gear_msg(0, 4), self._gear_msg(1, 4),
+                self._ui_msg(3, False, True), self._gear_msg(2, 1), self._power_msg(0, 2), self._power_msg(2, 2)):
+      self.safety.ignition_can_hook(msg)
+    self.assertTrue(self.safety.get_ignition_can())
+    self.assertFalse(self.safety.wake_on_can)
+
   def test_wake_on_can(self):
     # VCFRONT_vehiclePowerState other than OFF wakes the panda; it never sets ignition
     for power_state in range(4):
