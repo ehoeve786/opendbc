@@ -545,7 +545,7 @@ class TestTeslaLongitudinalSafety(TestTeslaSafetyBase):
     self.safety.set_controls_allowed(True)
     self.assertTrue(self._rx(self._angle_meas_msg(0, hands_on_level=HANDS_ON_PAUSE_LEVEL)))
     self.assertFalse(self._tx(self._angle_cmd_msg(0, True)))
-    self.assertTrue(self._tx(self._long_control_msg(10, accel_limits=(self.MAX_ACCEL, self.MAX_ACCEL))))
+    self.assertTrue(self._tx(self._accel_msg(self.MAX_ACCEL)))
 
   def test_prevent_reverse(self):
     # Note: Tesla can reverse while at a standstill if both accel_min and accel_max are negative.

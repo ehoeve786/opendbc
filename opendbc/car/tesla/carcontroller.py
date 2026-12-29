@@ -57,7 +57,7 @@ class CarController(CarControllerBase):
     if self.CP.openpilotLongitudinalControl:
       if self.frame % 4 == 0:
         state = 13 if CC.cruiseControl.cancel else 4  # 4=ACC_ON, 13=ACC_CANCEL_GENERIC_SILENT
-        # Without steering the car only slows down, unless a firm pull paused it: then the driver steers and cruise carries on
+        # Without steering only slow down, unless a firm pull paused it and the driver steers
         driver_steers = paused and not CS.out.steeringDisengage and not CS.stock_lane_keep
         accel_max = CarControllerParams.ACCEL_MAX if self.lat_active or driver_steers else 0
         self.accel_sent = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, accel_max))
