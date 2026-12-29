@@ -207,7 +207,7 @@ class CoopSteeringCarController:
 
     angle_rate_delta_lim = self.resume_rate_limiter_delta.update(CarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE,
                                                          STEER_RESUME_RATE_LIMIT_RAMP_RATE * DT_LAT_CTRL**2)
-    # catching up with apply_angle never steps past the jerk limit panda safety checks each frame against
+    # never a bigger step than panda safety allows per frame
     angle_rate_delta_lim = min(angle_rate_delta_lim, get_max_angle_delta_vm(max(v_ego_raw, 1), VM, CarControllerParams))
     apply_angle_lim = self.resume_rate_limiter.update(apply_angle, angle_rate_delta_lim)
     return apply_angle_lim

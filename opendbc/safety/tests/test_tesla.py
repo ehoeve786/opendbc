@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import unittest
 import numpy as np
+from itertools import product
 from types import SimpleNamespace
 
 from opendbc.car.lateral import apply_steer_angle_limits_vm, get_max_angle_delta_vm, get_max_angle_vm
@@ -386,29 +387,28 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
   def test_engage_ramp_is_accepted(self):
     # Every frame the car controller sends as steering engages (its rate limiter, then the engage ramp) has to pass:
     # a blocked frame resets the angle these limits start from, and the car controller is never told
-    for flags in (0, TeslaFlagsSP.COOP_STEERING.value):
-      for speed in (5., 10., 15., 20., 25., 30., 40.):
-        for wheel in (0., 3.):
-          for target in (wheel - 10., wheel - 2., wheel + 2., wheel + 10.):
-            self.setUp()
-            coop = CoopSteeringCarController()
-            CS = SimpleNamespace(out=SimpleNamespace(vEgo=speed, vEgoRaw=speed, steeringAngleDeg=wheel, steeringTorque=0.))
-            for _ in range(common.MAX_SAMPLE_VALS):
-              self._rx(self._speed_msg(speed))
-              self._rx(self._speed_msg_2(speed))
-            self._reset_angle_measurement(wheel)
-            self.safety.set_controls_allowed(True)
+    for flags, speed, wheel, offset in product((0, TeslaFlagsSP.COOP_STEERING.value), (5., 10., 15., 20., 25., 30., 40.),
+                                               (0., 3.), (-10., -2., 2., 10.)):
+      self.setUp()
+      coop, CP_SP, target = CoopSteeringCarController(), CarParamsSP(flags=flags), wheel + offset
+      CS = SimpleNamespace(out=SimpleNamespace(vEgo=speed, vEgoRaw=speed, steeringAngleDeg=wheel, steeringTorque=0.))
+      self._reset_speed_measurement(speed)
+      self._reset_angle_measurement(wheel)
+      self.safety.set_controls_allowed(True)
 
-            apply_angle = wheel
-            for frame in range(-5, 100):
-              lat_active = frame >= 0
-              self._rx(self._angle_meas_msg(CS.out.steeringAngleDeg))
-              apply_angle = apply_steer_angle_limits_vm(target, apply_angle, speed, CS.out.steeringAngleDeg, lat_active,
-                                                        CarControllerParams, self.VM)
-              angle = coop.update(apply_angle, lat_active, CarParamsSP(flags=flags), CS, self.VM).steeringAngleDeg
-              self.assertTrue(self._tx(self._angle_cmd_msg(angle, lat_active)), (flags, speed, wheel, target, frame))
-              if lat_active:
-                CS.out.steeringAngleDeg += (angle - CS.out.steeringAngleDeg) * 0.02 / 0.15  # the wheel trails the command
+      apply_angle, settled = wheel, 0
+      for frame in range(-5, 100):
+        lat_active = frame >= 0
+        self._rx(self._angle_meas_msg(CS.out.steeringAngleDeg))
+        apply_angle = apply_steer_angle_limits_vm(target, apply_angle, speed, CS.out.steeringAngleDeg, lat_active,
+                                                  CarControllerParams, self.VM)
+        angle = coop.update(apply_angle, lat_active, CP_SP, CS, self.VM).steeringAngleDeg
+        self.assertTrue(self._tx(self._angle_cmd_msg(angle, lat_active)), (flags, speed, wheel, target, frame))
+        if lat_active:
+          CS.out.steeringAngleDeg += (angle - CS.out.steeringAngleDeg) * 0.02 / 0.15  # the wheel trails the command
+        settled = settled + 1 if angle == target else 0
+        if settled > 5:
+          break
 class TestTeslaStockSafety(TestTeslaSafetyBase):
 
   LONGITUDINAL = False
