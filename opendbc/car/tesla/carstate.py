@@ -3,6 +3,7 @@ from opendbc.can import CANDefine
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
+from opendbc.car.tesla.teslacan import get_steer_ctrl_type
 from opendbc.car.tesla.values import DBC, CANBUS, GEAR_MAP, STEER_DISENGAGE_THRESHOLD, STEER_THRESHOLD, TeslaFlags
 
 from opendbc.sunnypilot.car.tesla.carstate_ext import CarStateExt, passive_parser
@@ -24,6 +25,7 @@ class CarState(CarStateBase, CarStateExt):
     self.cruise_enabled_prev = False
 
     self.hands_on_level = 0
+    self.stock_lane_keep = False
     self.prev_acc_state = 0
     self.das_control = None
 
@@ -131,7 +133,9 @@ class CarState(CarStateBase, CarStateExt):
     ret.stockAeb = cp_ap_party.vl["DAS_control"]["DAS_aebEvent"] == 1
 
     # LKAS
-    ret.stockLkas = cp_ap_party.vl["DAS_steeringControl"]["DAS_steeringControlType"] == 2  # LANE_KEEP_ASSIST
+    stock_steer_type = int(cp_ap_party.vl["DAS_steeringControl"]["DAS_steeringControlType"])
+    ret.stockLkas = stock_steer_type == 2  # LANE_KEEP_ASSIST
+    self.stock_lane_keep = get_steer_ctrl_type(self.CP.flags, stock_steer_type) in (2, 3)  # and EMERGENCY_LANE_KEEP
 
     # Stock Autosteer should be disengaged (includes FSD)
     # TODO: find for TESLA_MODEL_X and HW2.5 vehicles

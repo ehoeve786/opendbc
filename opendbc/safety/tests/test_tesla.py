@@ -351,6 +351,33 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
       self.assertEqual(-1 if steering else 0, self.safety.safety_fwd_hook(2, elk_msg_cam.addr))
       self.assertEqual(steering, self._tx(self._angle_cmd_msg(0, steering)))
 
+  def test_stock_emergency_lane_keep_without_rising_edge(self):
+    # after ordinary lane keep that was blocked, and when openpilot stops steering while it is active
+    for steering, before in product((False, True), ('NONE', 'LANE_KEEP_ASSIST')):
+      self.setUp()
+      self._reset_angle_measurement(0)
+      self._allow_steering(False)
+      self.assertTrue(self._tx(self._angle_cmd_msg(0, steering)))
+      self.assertEqual(1, self._rx(self._angle_cmd_msg(0, state=self.steer_control_types[before], bus=2)))
+      elk_msg_cam = self._angle_cmd_msg(0, state=self.steer_control_types['EMERGENCY_LANE_KEEP'], bus=2)
+      self.assertEqual(1, self._rx(elk_msg_cam))
+      self.assertEqual(-1 if steering else 0, self.safety.safety_fwd_hook(2, elk_msg_cam.addr))
+      if steering:
+        self.assertTrue(self._tx(self._angle_cmd_msg(0, False)))
+        self.assertEqual(1, self._rx(self._angle_cmd_msg(0, state=self.steer_control_types['EMERGENCY_LANE_KEEP'], bus=2)))
+        self.assertEqual(0, self.safety.safety_fwd_hook(2, elk_msg_cam.addr))
+
+  def test_steering_resumes_from_measured_angle_after_stock_lane_keep(self):
+    self._reset_speed_measurement(10.)
+    self._reset_angle_measurement(-8)
+    self._allow_steering(False)
+    self.assertEqual(1, self._rx(self._angle_cmd_msg(0, state=self.steer_control_types['EMERGENCY_LANE_KEEP'], bus=2)))
+    for angle in np.arange(-8, 4, 0.3):
+      self.assertFalse(self._tx(self._angle_cmd_msg(angle, True)))
+    self.assertEqual(1, self._rx(self._angle_cmd_msg(0, state=self.steer_control_types['NONE'], bus=2)))
+    self.assertFalse(self._tx(self._angle_cmd_msg(4, True)))
+    self.assertTrue(self._tx(self._angle_cmd_msg(-8, True)))
+
   # Tesla uses get_max_angle_delta_vm and get_max_angle_vm for real lateral accel and jerk limits
   # TODO: integrate this into AngleSteeringSafetyTest
   def test_angle_cmd_when_enabled(self):

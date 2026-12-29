@@ -181,11 +181,12 @@ static void tesla_rx_hook(const CANPacket_t *msg) {
     uint8_t steering_control_type = msg->data[2] >> 5;  // DAS_steeringControlType
     bool tesla_stock_lkas_now = steering_control_type != 0U;  // not "NONE": LDA, ELDA, Autopark
 
-    bool lateral_engaged = safety.controls_allowed || safety.controls_allowed_lateral;
-    if (steering_control_type == 3U) {  // EMERGENCY_LANE_KEEP
-      lateral_engaged = lateral_engaged && safety.tesla_steering;
+    tesla_latch_rising_edge(tesla_stock_lkas_now, &safety.tesla_stock_lkas_prev, &safety.tesla_stock_lkas, safety.controls_allowed || safety.controls_allowed_lateral);
+
+    // EMERGENCY_LANE_KEEP goes through whenever openpilot isn't steering
+    if ((steering_control_type == 3U) && !safety.tesla_steering) {
+      safety.tesla_stock_lkas = true;
     }
-    tesla_latch_rising_edge(tesla_stock_lkas_now, &safety.tesla_stock_lkas_prev, &safety.tesla_stock_lkas, lateral_engaged);
   }
 }
 
@@ -235,14 +236,10 @@ static bool tesla_tx_hook(const CANPacket_t *msg) {
       violation = true;
     }
 
-    if (safety.tesla_stock_lkas) {
-      // Don't allow any steering commands while car-initiated steering is active
+    // Don't allow any steering commands while car-initiated steering is active, and no angle control while the driver is steering
+    if (safety.tesla_stock_lkas || (safety.tesla_hands_on_pause && steer_control_enabled)) {
       violation = true;
-    }
-
-    if (safety.tesla_hands_on_pause && steer_control_enabled) {
-      // No angle control while the driver is steering, and it must resume from the measured angle
-      violation = true;
+      // angle control must resume from the measured angle
       safety.desired_angle_last = safety_clamp_int(safety.angle_meas.values[0], -TESLA_STEERING_LIMITS.max_angle, TESLA_STEERING_LIMITS.max_angle);
     }
 

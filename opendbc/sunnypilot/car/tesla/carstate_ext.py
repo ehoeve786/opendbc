@@ -181,7 +181,10 @@ class CarStateExt:
       d, kind = float(road["DAS_stopLineDist"]), int(road["DAS_trafficControlType"])
       if kind in STOP_SIGN_TYPES and not road["DAS_stopLineVision"]:
         d -= min(0.4 * max(d - 10.0, 0.0), 30.0)
-      if self.line is None or ts - self.line[1] > FRESH_NS or d < self.line_dist(ts, v_ego) + 3.0:
+      farther = self.line is not None and d >= self.line_dist(ts, v_ego) + 3.0
+      if self.line is None or ts - self.line[1] > FRESH_NS or not farther:
+        if farther:
+          self.tl = None  # that was the last line's
         self.line = (d, ts, kind)
         # only from a frame whose line was taken, so a farther light's colour is never paired with this line
         light = int(road["DAS_trafficLightColor"])

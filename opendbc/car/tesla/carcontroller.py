@@ -40,8 +40,9 @@ class CarController(CarControllerBase):
     # Canceling is done on rising edge of CS.out.steeringDisengage and is handled generically with CC.cruiseControl.cancel
     # Tesla angle signals are filtered - block engagement on high rate to avoid commanding a lagging value on entry.
     paused = self.hands_on_pause.update(CC.latActive, CS.hands_on_level, CS.out.steeringPressed)
+    # Panda blocks angle control during the car's own lane keep, so don't start until that ends
     self.lat_active = (CC.latActive and not CS.out.steeringDisengage and not paused
-                       and (self.lat_active or abs(CS.out.steeringRateDeg) < 40.0))
+                       and (self.lat_active or (abs(CS.out.steeringRateDeg) < 40.0 and not CS.stock_lane_keep)))
 
     if self.frame % 2 == 0:
       # Angular rate limit based on speed
