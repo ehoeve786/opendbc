@@ -38,6 +38,8 @@ static uint8_t prev_counter_psa[3] = {IGNITION_NO_COUNTER, IGNITION_NO_COUNTER, 
 void ignition_can_reset(void) {
   ignition_can = false;
   ignition_can_cnt = 0U;
+  wake_on_can = false;
+  wake_on_can_cnt = 0U;
   prev_counter_rivian = IGNITION_NO_COUNTER;
   prev_counter_tesla = IGNITION_NO_COUNTER;
   prev_counter_tesla_gear = IGNITION_NO_COUNTER;

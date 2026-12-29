@@ -197,18 +197,30 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
       self.assertNotEqual(should_disengage, self.safety.get_controls_allowed())
       self.assertFalse(self.safety.get_steering_disengage_prev())
 
+  def _allow_steering(self, mads_only):
+    self.safety.set_controls_allowed(not mads_only)
+    self.safety.set_controls_allowed_lateral(mads_only)
+
+  def test_no_disengage_on_gas(self):
+    # unlike other cars, openpilot keeps speed control while the driver presses gas
+    self._rx(self._user_gas_msg(0))
+    self.safety.set_controls_allowed(True)
+    self._rx(self._user_gas_msg(1))
+    self.assertTrue(self.safety.get_controls_allowed())
+    self.assertTrue(self.safety.get_longitudinal_allowed())
+
   def test_hands_on_pause(self):
     # Steering is blocked until the level drops, controls stay allowed
-    for hands_on_level in range(4):
+    for mads_only, hands_on_level in product((False, True), range(4)):
       should_pause = hands_on_level >= HANDS_ON_PAUSE_LEVEL
-      self.safety.set_controls_allowed(True)
+      self._allow_steering(mads_only)
       self._reset_angle_measurement(0)
 
       self.assertTrue(self._rx(self._angle_meas_msg(0, hands_on_level=hands_on_level)))
-      self.assertTrue(self.safety.get_controls_allowed())
+      self.assertEqual(mads_only, self.safety.get_controls_allowed_lateral())
       self.assertEqual(not should_pause, self._tx(self._angle_cmd_msg(0, True)))
       self.assertTrue(self._tx(self._angle_cmd_msg(0, False)))
-      self.assertTrue(self.safety.get_controls_allowed())
+      self.assertNotEqual(mads_only, self.safety.get_controls_allowed())
 
       # Recovers as soon as the level drops
       self.assertTrue(self._rx(self._angle_meas_msg(0)))
@@ -218,18 +230,29 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
     # Commands blocked during the pause must not move the angle that the rate limits start from
     speed = 10.
     angle_meas = 10.
-    self.safety.set_controls_allowed(True)
-    self._reset_speed_measurement(speed + 1)  # safety fudges the speed
-    self._reset_angle_measurement(angle_meas)
     max_angle_delta = get_max_angle_delta_vm(speed, self.VM, CarControllerParams)
+    for mads_only in (False, True):
+      self._allow_steering(mads_only)
+      self._reset_speed_measurement(speed + 1)  # safety fudges the speed
+      self._reset_angle_measurement(angle_meas)
 
-    self.assertTrue(self._rx(self._angle_meas_msg(angle_meas, hands_on_level=HANDS_ON_PAUSE_LEVEL)))
-    for angle in np.arange(angle_meas, angle_meas + 20, 0.9 * max_angle_delta):
-      self.assertFalse(self._tx(self._angle_cmd_msg(angle, True)))
+      self.assertTrue(self._rx(self._angle_meas_msg(angle_meas, hands_on_level=HANDS_ON_PAUSE_LEVEL)))
+      for angle in np.arange(angle_meas, angle_meas + 20, 0.9 * max_angle_delta):
+        self.assertFalse(self._tx(self._angle_cmd_msg(angle, True)))
 
-    self.assertTrue(self._rx(self._angle_meas_msg(angle_meas)))
-    self.assertFalse(self._tx(self._angle_cmd_msg(angle_meas + 20, True)))
-    self.assertTrue(self._tx(self._angle_cmd_msg(angle_meas, True)))
+      self.assertTrue(self._rx(self._angle_meas_msg(angle_meas)))
+      self.assertFalse(self._tx(self._angle_cmd_msg(angle_meas + 20, True)))
+      self.assertTrue(self._tx(self._angle_cmd_msg(angle_meas, True)))
+
+  def test_hands_on_pause_resumes_within_the_angle_limit(self):
+    # the wheel can be turned past the 360 deg that may be commanded
+    for sign in (-1, 1):
+      self._allow_steering(False)
+      self._reset_speed_measurement(0)
+      self._reset_angle_measurement(sign * 450)
+      self.assertTrue(self._rx(self._angle_meas_msg(sign * 450, hands_on_level=HANDS_ON_PAUSE_LEVEL)))
+      self.assertFalse(self._tx(self._angle_cmd_msg(sign * self.STEER_ANGLE_MAX, True)))
+      self.assertEqual(sign * self.STEER_ANGLE_MAX * self.DEG_TO_CAN, self.safety.safety_a.state.desired_angle_last)
 
   def test_cruise_states(self):
     for state in range(8):
@@ -310,6 +333,23 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
       self.assertEqual(1, self._rx(lkas_msg_cam))
       engaged = controls_allowed or controls_allowed_lateral
       self.assertEqual(-1 if engaged else 0, self.safety.safety_fwd_hook(2, lkas_msg_cam.addr))
+
+  def test_stock_emergency_lane_keep_passthrough(self):
+    # goes through whenever openpilot isn't steering, also with cruise or MADS still allowed
+    for controls_allowed, controls_allowed_lateral, steering in product((False, True), (False, True), (False, True)):
+      allowed = controls_allowed or controls_allowed_lateral
+      if steering and not allowed:
+        continue
+      self.setUp()
+      self._reset_angle_measurement(0)
+      self.safety.set_controls_allowed(controls_allowed)
+      self.safety.set_controls_allowed_lateral(controls_allowed_lateral)
+      self.assertTrue(self._tx(self._angle_cmd_msg(0, steering)))
+
+      elk_msg_cam = self._angle_cmd_msg(0, state=self.steer_control_types['EMERGENCY_LANE_KEEP'], bus=2)
+      self.assertEqual(1, self._rx(elk_msg_cam))
+      self.assertEqual(-1 if steering else 0, self.safety.safety_fwd_hook(2, elk_msg_cam.addr))
+      self.assertEqual(steering, self._tx(self._angle_cmd_msg(0, steering)))
 
   # Tesla uses get_max_angle_delta_vm and get_max_angle_vm for real lateral accel and jerk limits
   # TODO: integrate this into AngleSteeringSafetyTest
@@ -506,8 +546,8 @@ class TestTeslaIgnition(common.SafetyTestBase):
 
   TX_MSGS: list = []
 
-  def _gear_msg(self, counter, gear):
-    return self.packer.make_can_msg_safety("DI_systemStatus", 0,
+  def _gear_msg(self, counter, gear, bus=0):
+    return self.packer.make_can_msg_safety("DI_systemStatus", bus,
                                            {"DI_systemStatusCounter": counter,
                                             "DI_gear": gear})
 
@@ -545,11 +585,35 @@ class TestTeslaIgnition(common.SafetyTestBase):
       self.safety.ignition_can_hook(self._gear_msg(5, 1))
       self.assertEqual(ignition, self.safety.get_ignition_can(), (buckled, door_open))
 
+  def test_ignition_off_when_leaving_in_park(self):
+    # in Park with the belt on and the doors shut ignition stays, and the first of the two to change turns it off
+    for buckled, door_open in ((False, False), (True, True)):
+      self.safety.init_tests()
+      for i, (belt, door) in enumerate(((True, False), (True, False), (buckled, door_open))):
+        self.safety.ignition_can_hook(self._ui_msg(i, belt, door))
+        for j, gear in enumerate((4, 4, 1, 1)):
+          self.safety.ignition_can_hook(self._gear_msg(4 * i + j, gear))
+        self.assertEqual((belt, door) == (True, False) and i > 0, self.safety.get_ignition_can(), (buckled, door_open, i))
+
+  def test_ignition_ignored_msgs(self):
+    # a repeated or skipped counter, another bus and an unknown gear change nothing
+    for prev, msgs in product((False, True), (
+      lambda gear: (self._gear_msg(5, gear), self._gear_msg(5, gear), self._gear_msg(7, gear)),
+      lambda gear: (self._gear_msg(2, gear, bus=1), self._gear_msg(2, gear, bus=2)),
+      lambda gear: (self._gear_msg(2, 0), self._gear_msg(3, 7)),
+    )):
+      self.safety.init_tests()
+      for i in range(2):
+        self.safety.ignition_can_hook(self._gear_msg(i, 4 if prev else 1))
+      self.assertEqual(prev, self.safety.get_ignition_can())
+      for msg in msgs(1 if prev else 4):
+        self.safety.ignition_can_hook(msg)
+        self.assertEqual(prev, self.safety.get_ignition_can())
+
   def test_wake_on_can(self):
     # VCFRONT_vehiclePowerState other than OFF wakes the panda; it never sets ignition
     for power_state in range(4):
       self.safety.init_tests()
-      self.safety.wake_on_can = False
       self.safety.ignition_can_hook(self._power_msg(0, power_state))
       self.assertFalse(self.safety.wake_on_can)
       self.safety.ignition_can_hook(self._power_msg(1, power_state))

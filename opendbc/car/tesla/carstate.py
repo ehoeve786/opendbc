@@ -107,13 +107,7 @@ class CarState(CarStateBase, CarStateExt):
     ret.accFaulted = cruise_state == "FAULT"
 
     acc_state = cp_ap_party.vl["DAS_control"]["DAS_accState"]
-    ret.buttonEvents = [
-      *create_button_events(
-        acc_state,
-        self.prev_acc_state,
-        {13: ButtonType.cancel},
-      ),
-    ]
+    button_events = create_button_events(int(acc_state == 13), int(self.prev_acc_state == 13), {1: ButtonType.cancel})
     self.prev_acc_state = acc_state
 
     # Gear
@@ -149,7 +143,8 @@ class CarState(CarStateBase, CarStateExt):
     # Messages needed by carcontroller
     self.das_control = copy.copy(cp_ap_party.vl["DAS_control"])
 
-    CarStateExt.update_ext(self, ret, ret_sp, can_parsers)
+    # assigned once: reassigning a capnp list from its own elements clears them
+    ret.buttonEvents = button_events + CarStateExt.update_ext(self, ret, ret_sp, can_parsers)
 
     return ret, ret_sp
 

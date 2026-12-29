@@ -23,6 +23,8 @@ class CarController(CarControllerBase):
     self.coop_steer = CoopSteeringCarController()
     self.hands_on_pause = HandsOnPause()
     self.apply_angle_last = 0
+    self.steering_angle_sent = 0.
+    self.accel_sent = 0.
     self.lat_active = False
     self.packer = CANPacker(dbc_names[Bus.party])
     self.tesla_can = TeslaCAN(CP, self.packer)
@@ -46,7 +48,9 @@ class CarController(CarControllerBase):
       self.apply_angle_last = apply_steer_angle_limits_vm(actuators.steeringAngleDeg, self.apply_angle_last, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
                                                           self.lat_active, CarControllerParams, self.VM)
 
-      can_sends.append(self.tesla_can.create_steering_control(*self.coop_steer.update(self.apply_angle_last, self.lat_active, self.CP_SP, CS, self.VM)))
+      steering = self.coop_steer.update(self.apply_angle_last, self.lat_active, self.CP_SP, CS, self.VM)
+      self.steering_angle_sent = steering.steeringAngleDeg
+      can_sends.append(self.tesla_can.create_steering_control(*steering))
 
     if self.frame % 10 == 0:
       can_sends.append(self.tesla_can.create_steering_allowed())
@@ -55,22 +59,21 @@ class CarController(CarControllerBase):
     if self.CP.openpilotLongitudinalControl:
       if self.frame % 4 == 0:
         state = 13 if CC.cruiseControl.cancel else 4  # 4=ACC_ON, 13=ACC_CANCEL_GENERIC_SILENT
-        accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX if self.lat_active else 0))
+        self.accel_sent = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX if self.lat_active else 0))
         cntr = (self.frame // 4) % 8
-        can_sends.append(self.tesla_can.create_longitudinal_command(state, accel, cntr, CS.out.vEgo, CC.longActive, CS.cruise_override))
+        can_sends.append(self.tesla_can.create_longitudinal_command(state, self.accel_sent, cntr, CS.out.vEgo, CS.cruise_override))
 
     else:
       # Increment counter so cancel is prioritized even without openpilot longitudinal
       if CC.cruiseControl.cancel:
         cntr = (CS.das_control["DAS_controlCounter"] + 1) % 8
-        can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, False, True))
+        can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, True))
 
     # TODO: HUD control
     new_actuators = actuators.as_builder()
-    new_actuators.steeringAngleDeg = self.apply_angle_last
-    new_actuators.accel = self.coop_steer.coop_apply_angle_sat_last # debug
-    new_actuators.curvature = float(self.coop_steer.debug_angle_desired_limited) # debug
-    new_actuators.torque = float(self.coop_steer.angle_override) # debug
+    # what was sent, less the driver's share in cooperative steering: controlsd compares it with what openpilot asked for
+    new_actuators.steeringAngleDeg = float(self.steering_angle_sent - self.coop_steer.angle_override)
+    new_actuators.accel = self.accel_sent
 
     self.frame += 1
     return new_actuators, can_sends

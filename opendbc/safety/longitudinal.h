@@ -4,7 +4,9 @@
 #include "opendbc/safety/declarations.h"
 
 bool get_longitudinal_allowed(void) {
-  return safety.controls_allowed;  // vtb: openpilot may keep accelerating while the driver presses gas
+  // On Tesla, openpilot keeps speed control while the driver presses gas
+  const bool gas_blocks = safety.gas_pressed_prev && (safety_setup.current_safety_mode != SAFETY_TESLA);
+  return safety.controls_allowed && !gas_blocks;
 }
 
 // Safety checks for longitudinal actuation

@@ -59,10 +59,12 @@ class GasInterceptorSafetyTest(CarSafetyTest):
     self.safety.set_controls_allowed(True)
     for g in range(0x1000):
       self._rx(self._interceptor_user_gas(g))
-      # vtb: gas doesn't stop longitudinal
+      # Test we allow lateral, but not longitudinal
       self.assertTrue(self.safety.get_controls_allowed())
+      self.assertEqual(g <= self.INTERCEPTOR_THRESHOLD, self.safety.get_longitudinal_allowed())
+      # Make sure we can re-gain longitudinal actuation
+      self._rx(self._interceptor_user_gas(0))
       self.assertTrue(self.safety.get_longitudinal_allowed())
-    self.assertTrue(self.safety.get_gas_interceptor_prev())
 
   def test_allow_engage_with_gas_interceptor_pressed(self):
     self._rx(self._interceptor_user_gas(0x1000))

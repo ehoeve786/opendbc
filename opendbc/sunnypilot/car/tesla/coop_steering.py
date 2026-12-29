@@ -7,7 +7,6 @@ See the LICENSE.md file in the root directory for more details.
 import math
 import numpy as np
 from collections import namedtuple
-from dataclasses import replace
 
 from opendbc.car import structs, rate_limit, DT_CTRL
 from opendbc.car.vehicle_model import VehicleModel
@@ -21,9 +20,6 @@ DT_LAT_CTRL = DT_CTRL * CarControllerParams.STEER_STEP
 # limit steering acceleration when engaging
 STEER_RESUME_RATE_LIMIT_RAMP_RATE = 300 # deg/s^2
 
-class CoopSteeringCarControllerParams(CarControllerParams):
-  ANGLE_LIMITS = replace(CarControllerParams.ANGLE_LIMITS, MAX_ANGLE_RATE=5)
-
 # angle override # todo implement steering torque inertia compensation to increase gains
 STEER_OVERRIDE_MIN_TORQUE = 0.5 # Nm - based on typical steering bias + noise - used for the deadzone
 STEER_OVERRIDE_MAX_TORQUE = 2.5 # Nm - typical torque before EPS disengages due to hands_on_level=3
@@ -33,8 +29,7 @@ STEER_OVERRIDE_MAX_LAT_ACCEL = 2.0 # m/s^2 - determines angle rate - speed depen
 STEER_OVERRIDE_TARGET_ANGLE_MAX = CarControllerParams.ANGLE_LIMITS.STEER_ANGLE_MAX  # deg
 
 # override angle ramp control
-STEER_OVERRIDE_DELTA_GAIN_LIMIT = 125 # deg/s/Nm
-STEER_OVERRIDE_DELTA_GAIN_LIMIT_CENTERING = CoopSteeringCarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE / DT_LAT_CTRL / STEER_OVERRIDE_TORQUE_RANGE
+STEER_OVERRIDE_DELTA_GAIN = CarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE / STEER_OVERRIDE_TORQUE_RANGE # deg per step per Nm
 STEER_OVERRIDE_RELEASE_JERK = 1.7 # m/s^3 - hands-off return to the planned angle, like a typical hand-driven turn exit
 
 # at low speed the holding torque stops growing with the angle, so a hand-made turn stays below the EPS hands_on_level=3 torque
@@ -66,14 +61,6 @@ def apply_deadzone(signal: float, deadzone: float) -> float:
   return signal - apply_bounds(signal, deadzone)
 
 
-def calc_override_angle_limited(torque: float, vEgo: float, VM: VehicleModel, lat_accel) -> float:
-  """
-  Map driver torque to lateral acceleration and convert to steering angle.
-  """
-
-  return torque * get_override_torque_to_angle(vEgo, VM, lat_accel)
-
-
 def get_override_torque_to_angle(vEgo: float, VM: VehicleModel, lat_accel: float) -> float:
   """
   Convert effective override torque to steering angle gain.
@@ -89,14 +76,6 @@ def get_max_holding_torque(vEgo: float) -> float:
   if vEgo >= STEER_OVERRIDE_MAX_HOLD_TORQUE_BP[-1]:
     return math.inf
   return float(np.interp(vEgo, STEER_OVERRIDE_MAX_HOLD_TORQUE_BP, STEER_OVERRIDE_MAX_HOLD_TORQUE_V))
-
-
-def calc_override_angle_delta_limit(torque: float, gain_limit: float) -> float:
-  """
-  Convert torque magnitude to a per-step steering angle delta limit.
-  """
-  delta_gain_limit_max = CoopSteeringCarControllerParams.ANGLE_LIMITS.MAX_ANGLE_RATE / DT_LAT_CTRL / STEER_OVERRIDE_TORQUE_RANGE
-  return torque * min(gain_limit, delta_gain_limit_max) * DT_LAT_CTRL
 
 
 class SteerRateLimiter:
@@ -137,7 +116,6 @@ class CoopSteeringCarController:
     self.rest_torque_learner = RestTorqueLearner()
     self.resume_rate_limiter_delta = SteerRateLimiter()
     self.resume_rate_limiter = SteerRateLimiter()
-    self.debug_angle_desired_limited = 0
 
   def reset_override_state(self, apply_angle: float) -> None:
     self.apply_angle_last = apply_angle
@@ -171,8 +149,7 @@ class CoopSteeringCarController:
 
     hold_torque_delta = driver_torque_with_deadzone - holding_torque
 
-    delta_limit_away = calc_override_angle_delta_limit(abs(hold_torque_delta), STEER_OVERRIDE_DELTA_GAIN_LIMIT)
-    delta_limit_center = calc_override_angle_delta_limit(abs(hold_torque_delta), STEER_OVERRIDE_DELTA_GAIN_LIMIT_CENTERING)
+    delta_limit_away = delta_limit_center = abs(hold_torque_delta) * STEER_OVERRIDE_DELTA_GAIN
     if driver_torque_with_deadzone * self.angle_override >= 0:
       # the driver is not steering back - return at a comfortable lateral jerk
       delta_limit_center = min(delta_limit_center, get_steer_from_lat_accel(STEER_OVERRIDE_RELEASE_JERK * DT_LAT_CTRL, vEgo, VM))
@@ -222,8 +199,6 @@ class CoopSteeringCarController:
       self.reset_override_state(apply_angle)
       return CoopSteeringDataSP(apply_angle, lat_active)
 
-    self.debug_angle_desired_limited = apply_angle #! debug
-
     apply_angle_delta = apply_angle - self.apply_angle_last
     self.apply_angle_last = apply_angle
     driver_torque = self.rest_torque_learner.update(CS.out.steeringTorque, CS.out.vEgo)
@@ -231,7 +206,7 @@ class CoopSteeringCarController:
 
     # final rate limit - matching panda safety
     self.coop_apply_angle_sat_last = apply_steer_angle_limits_vm(apply_angle, self.coop_apply_angle_sat_last, CS.out.vEgoRaw,
-                                                    CS.out.steeringAngleDeg, lat_active, CoopSteeringCarControllerParams, VM)
+                                                    CS.out.steeringAngleDeg, lat_active, CarControllerParams, VM)
     sat_error = apply_angle - self.coop_apply_angle_sat_last
     self.unwind_override_angle_progressive(sat_error)
 

@@ -481,8 +481,11 @@ class TestHyundaiNonSCCSafety(TestHyundaiSafety):
     self._rx(self._user_gas_msg(0, self.safety.get_controls_allowed()))
     self.safety.set_controls_allowed(True)
     self._rx(self._user_gas_msg(self.GAS_PRESSED_THRESHOLD + 1, self.safety.get_controls_allowed()))
-    # vtb: gas doesn't stop longitudinal
+    # Test we allow lateral, but not longitudinal
     self.assertTrue(self.safety.get_controls_allowed())
+    self.assertFalse(self.safety.get_longitudinal_allowed())
+    # Make sure we can re-gain longitudinal actuation
+    self._rx(self._user_gas_msg(0, self.safety.get_controls_allowed()))
     self.assertTrue(self.safety.get_longitudinal_allowed())
 @parameterized_class(ALL_NON_SCC_HEV_EV_COMBOS)
 class TestHyundaiNonSCCSafety_HEV_EV(TestHyundaiSafety):

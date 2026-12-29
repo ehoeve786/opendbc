@@ -341,9 +341,10 @@ typedef struct {
 
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
-  // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it
+  // any steering from the car itself. Emergency lane keep also counts while openpilot is allowed to steer but isn't
   bool tesla_stock_lkas;
   bool tesla_stock_lkas_prev;
+  bool tesla_steering;  // the last accepted steering message had angle control on
   // Only Summon is currently supported due to Autopark not setting Autopark state properly
   bool tesla_autopark;
   bool tesla_autopark_prev;

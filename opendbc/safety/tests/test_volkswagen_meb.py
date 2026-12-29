@@ -295,7 +295,7 @@ class TestVolkswagenMebSafety(TestVolkswagenMebSafetyBase):
     self.safety.set_controls_allowed(True)
     self.safety.set_gas_pressed_prev(True)
     self.assertTrue(self._tx(self._accel_msg(self.ACCEL_OVERRIDE)))
-    self.assertTrue(self._tx(self._accel_msg(MAX_ACCEL)))  # vtb: gas doesn't stop longitudinal
+    self.assertFalse(self._tx(self._accel_msg(MAX_ACCEL)))
 
   def test_hold_type_safety_check(self):
     # PARKEN engages the EPB and HALTEN holds the car, both with ACC disengaged. KEINE_ANFORDERUNG and
