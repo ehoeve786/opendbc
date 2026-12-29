@@ -26,7 +26,7 @@ class CarState(CarStateBase, CarStateExt):
 
     self.hands_on_level = 0
     self.stock_lane_keep = False
-    self.prev_acc_state = 0
+    self.cancel_prev = False
     self.das_control = None
 
   def update_summon_state(self, summon_state: str, cruise_enabled: bool):
@@ -108,9 +108,9 @@ class CarState(CarStateBase, CarStateExt):
     ret.standstill = cp_party.vl["ESP_B"]["ESP_vehicleStandstillSts"] == 1
     ret.accFaulted = cruise_state == "FAULT"
 
-    acc_state = cp_ap_party.vl["DAS_control"]["DAS_accState"]
-    button_events = create_button_events(int(acc_state == 13), int(self.prev_acc_state == 13), {1: ButtonType.cancel})
-    self.prev_acc_state = acc_state
+    cancel = cp_ap_party.vl["DAS_control"]["DAS_accState"] == 13
+    button_events = create_button_events(cancel, self.cancel_prev, {True: ButtonType.cancel})
+    self.cancel_prev = cancel
 
     # Gear
     ret.gearShifter = GEAR_MAP[self.can_define.dv["DI_systemStatus"]["DI_gear"].get(int(cp_party.vl["DI_systemStatus"]["DI_gear"]), "DI_GEAR_INVALID")]

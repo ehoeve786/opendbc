@@ -23,7 +23,6 @@ class CarController(CarControllerBase):
     self.coop_steer = CoopSteeringCarController()
     self.hands_on_pause = HandsOnPause()
     self.apply_angle_last = 0
-    self.steering_angle_sent = 0.
     self.accel_sent = 0.
     self.lat_active = False
     self.packer = CANPacker(dbc_names[Bus.party])
@@ -49,9 +48,7 @@ class CarController(CarControllerBase):
       self.apply_angle_last = apply_steer_angle_limits_vm(actuators.steeringAngleDeg, self.apply_angle_last, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
                                                           self.lat_active, CarControllerParams, self.VM)
 
-      steering = self.coop_steer.update(self.apply_angle_last, self.lat_active, self.CP_SP, CS, self.VM)
-      self.steering_angle_sent = steering.steeringAngleDeg
-      can_sends.append(self.tesla_can.create_steering_control(*steering))
+      can_sends.append(self.tesla_can.create_steering_control(*self.coop_steer.update(self.apply_angle_last, self.lat_active, self.CP_SP, CS, self.VM)))
 
     if self.frame % 10 == 0:
       can_sends.append(self.tesla_can.create_steering_allowed())
@@ -72,8 +69,8 @@ class CarController(CarControllerBase):
 
     # TODO: HUD control
     new_actuators = actuators.as_builder()
-    # what was sent, less the driver's share in cooperative steering: controlsd compares it with what openpilot asked for
-    new_actuators.steeringAngleDeg = float(self.steering_angle_sent - self.coop_steer.angle_override)
+    # sent angle without the driver's share in cooperative steering, so controlsd can compare it with its own ask
+    new_actuators.steeringAngleDeg = float(self.coop_steer.coop_apply_angle_sat_last - self.coop_steer.angle_override)
     new_actuators.accel = self.accel_sent
 
     self.frame += 1
