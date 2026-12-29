@@ -25,7 +25,6 @@ class CarController(CarControllerBase):
     self.apply_angle_last = 0
     self.accel_sent = 0.
     self.lat_active = False
-    self.firm_pull = False
     self.packer = CANPacker(dbc_names[Bus.party])
     self.tesla_can = TeslaCAN(CP, self.packer)
 
@@ -39,11 +38,10 @@ class CarController(CarControllerBase):
     # Wait until the override condition clears before steering
     # Canceling is done on rising edge of CS.out.steeringDisengage and is handled generically with CC.cruiseControl.cancel
     # Tesla angle signals are filtered - block engagement on high rate to avoid commanding a lagging value on entry.
-    paused = self.hands_on_pause.update(CC.latActive, CS.hands_on_level, CS.out.steeringPressed, CS.out.steerFaultTemporary)
+    paused = self.hands_on_pause.update(CC.latActive, CS.hands_on_level, CS.out.steeringPressed)
     # Panda blocks angle control during the car's own lane keep, so don't start until that ends
     self.lat_active = (CC.latActive and not CS.out.steeringDisengage and not paused
                        and (self.lat_active or (abs(CS.out.steeringRateDeg) < 40.0 and not CS.stock_lane_keep)))
-    self.firm_pull = paused or (self.firm_pull and CC.latActive and not self.lat_active)
 
     if self.frame % 2 == 0:
       # Angular rate limit based on speed
@@ -60,7 +58,7 @@ class CarController(CarControllerBase):
       if self.frame % 4 == 0:
         state = 13 if CC.cruiseControl.cancel else 4  # 4=ACC_ON, 13=ACC_CANCEL_GENERIC_SILENT
         # Without steering the car only slows down, unless a firm pull paused it: then the driver steers and cruise carries on
-        driver_steers = self.firm_pull and not CS.out.steeringDisengage and not CS.stock_lane_keep
+        driver_steers = paused and not CS.out.steeringDisengage and not CS.stock_lane_keep
         accel_max = CarControllerParams.ACCEL_MAX if self.lat_active or driver_steers else 0
         self.accel_sent = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, accel_max))
         cntr = (self.frame // 4) % 8
