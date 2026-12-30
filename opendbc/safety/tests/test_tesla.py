@@ -455,11 +455,11 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
   def test_engage_ramp_is_accepted(self):
     # Every frame the car controller sends as steering engages (its rate limiter, then the engage ramp) has to pass:
     # a blocked frame resets the angle these limits start from, and the car controller is never told
-    for flags, speed, wheel, offset in product((0, TeslaFlagsSP.COOP_STEERING.value), (5., 10., 15., 20., 25., 30., 40.),
-                                               (0., 3.), (-10., -2., 2., 10.)):
+    for flags, speed, wheel, offset, rate in product((0, TeslaFlagsSP.COOP_STEERING.value), (5., 10., 15., 20., 25., 30., 40.),
+                                                     (0., 3.), (-10., -2., 2., 10.), (-39., 0., 39.)):
       self.setUp()
       coop, CP_SP, target = CoopSteeringCarController(), CarParamsSP(flags=flags), wheel + offset
-      CS = SimpleNamespace(out=SimpleNamespace(vEgo=speed, vEgoRaw=speed, steeringAngleDeg=wheel, steeringTorque=0.))
+      CS = SimpleNamespace(out=SimpleNamespace(vEgo=speed, vEgoRaw=speed, steeringAngleDeg=wheel, steeringRateDeg=rate, steeringTorque=0.))
       self._reset_speed_measurement(speed)
       self._reset_angle_measurement(wheel)
       self.safety.set_controls_allowed(True)
@@ -471,7 +471,7 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
         apply_angle = apply_steer_angle_limits_vm(target, apply_angle, speed, CS.out.steeringAngleDeg, lat_active,
                                                   CarControllerParams, self.VM)
         angle = coop.update(target, apply_angle, lat_active, CP_SP, CS, self.VM).steeringAngleDeg
-        self.assertTrue(self._tx(self._angle_cmd_msg(angle, lat_active)), (flags, speed, wheel, target, frame))
+        self.assertTrue(self._tx(self._angle_cmd_msg(angle, lat_active)), (flags, speed, wheel, target, rate, frame))
         if lat_active:
           CS.out.steeringAngleDeg += (angle - CS.out.steeringAngleDeg) * 0.02 / 0.15  # the wheel trails the command
         settled = settled + 1 if angle == target else 0

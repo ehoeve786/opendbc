@@ -100,6 +100,7 @@ class HandLead:
     self.planned_angle_last = 0.0
     self.offset = 0.0  # between the command and the planned angle
     self.hand_share = 1.0
+    self.start_rate = 0.0
     self.active = False
     self.rest_torque_learner = RestTorqueLearner()
 
@@ -132,6 +133,7 @@ class HandLead:
       self.offset = self.angle_last - planned_angle
       self.planned_angle_last = planned_angle
       self.hand_share = 1.0
+      self.start_rate = CS.steeringRateDeg
 
     driver_torque = self.rest_torque_learner.update(CS.steeringTorque, CS.vEgo)
     share_target = float(np.interp(abs(driver_torque), [HAND_MIN_TORQUE, HAND_LEAD_TORQUE], [0., 1.]))
@@ -141,10 +143,15 @@ class HandLead:
     # the hand replaces the motion of the planned path, without it the offset runs out
     planned_delta = planned_angle - self.planned_angle_last
     self.planned_angle_last = planned_angle
-    hand_delta = self.get_hand_rate(driver_torque, CS.steeringAngleDeg, CS.vEgo, VM) * DT_LAT_CTRL - planned_delta
-    return_rate = min(get_steer_from_lat_accel(RETURN_JERK, CS.vEgo, VM), float(np.interp(CS.vEgo, RETURN_SPEED_BP, RETURN_MAX_RATE_V)))
-    return_delta = apply_bounds(-self.offset * RETURN_GAIN, return_rate) * DT_LAT_CTRL
-    self.offset += self.hand_share * hand_delta + (1. - self.hand_share) * return_delta
+    max_return_rate = min(get_steer_from_lat_accel(RETURN_JERK, CS.vEgo, VM), float(np.interp(CS.vEgo, RETURN_SPEED_BP, RETURN_MAX_RATE_V)))
+    return_rate = apply_bounds(-self.offset * RETURN_GAIN, max_return_rate)
+
+    # a wheel already on its way to the plan isn't stopped at the start
+    if share_target > 0 or self.start_rate * return_rate <= 0:
+      self.start_rate = 0.0
+    hand_rate = self.get_hand_rate(driver_torque, CS.steeringAngleDeg, CS.vEgo, VM) + apply_bounds(self.start_rate, abs(return_rate))
+    hand_delta = hand_rate * DT_LAT_CTRL - planned_delta
+    self.offset += self.hand_share * hand_delta + (1. - self.hand_share) * return_rate * DT_LAT_CTRL
 
     # final rate limit - matching panda safety
     apply_angle = planned_angle + self.offset
