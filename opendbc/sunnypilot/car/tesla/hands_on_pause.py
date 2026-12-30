@@ -14,6 +14,10 @@ class HandsOnPause:
   """Pauses steering while the driver holds the wheel firmly and resumes once they let go."""
   def __init__(self):
     self.paused = False
+    self.restart_wait()
+
+  def restart_wait(self) -> None:
+    """Called with each reason to pause."""
     self.hands_off_frames = 0
 
   def is_firm_pull(self, CS: structs.CarState) -> bool:
@@ -30,7 +34,7 @@ class HandsOnPause:
       self.paused = False
     elif hands_on_level >= HANDS_ON_PAUSE_LEVEL or (not self.paused and self.is_firm_pull(CS)):
       self.paused = True
-      self.hands_off_frames = 0
+      self.restart_wait()
     elif self.paused:
       self.paused = not self.is_let_go(CS)
     return self.paused

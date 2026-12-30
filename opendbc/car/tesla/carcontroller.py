@@ -7,7 +7,7 @@ from opendbc.car.tesla.teslacan import TeslaCAN
 from opendbc.car.tesla.values import CarControllerParams
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController
-from opendbc.sunnypilot.car.tesla.early_release import EarlyRelease
+from opendbc.sunnypilot.car.tesla.early_release import EarlyRelease, START_MAX_RATE
 from opendbc.sunnypilot.car.tesla.hands_on_pause import HandsOnPause
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
@@ -43,7 +43,7 @@ class CarController(CarControllerBase):
     paused = self.steer_pause.update(CC.latActive, CS.hands_on_level, CS.out)
     # Panda blocks angle control during the car's own lane keep, so don't start until that ends
     self.lat_active = (CC.latActive and not CS.out.steeringDisengage and not paused
-                       and (self.lat_active or (abs(CS.out.steeringRateDeg) < 40.0 and not CS.stock_lane_keep)))
+                       and (self.lat_active or (abs(CS.out.steeringRateDeg) < START_MAX_RATE and not CS.stock_lane_keep)))
 
     if self.frame % 2 == 0:
       # Angular rate limit based on speed
