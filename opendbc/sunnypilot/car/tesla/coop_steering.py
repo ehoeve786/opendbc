@@ -30,10 +30,10 @@ HAND_CENTERING_SPEED_BP = [5., 12.] # m/s - no cap from the last breakpoint
 HAND_CENTERING_MAX_TORQUE_V = [0.5, 2.] # Nm - a slow turn doesn't get heavier with the angle
 HAND_MAX_LEAD = 45. # deg - between the command and a wheel that can't follow, like on dry pavement at standstill
 HAND_SHARE_RISE_TAU = 0.04 # s
-HAND_SHARE_FALL_TAU = 0.35 # s
+HAND_SHARE_FALL_TAU = 0.25 # s
 
 # hands off: return to the planned angle
-RETURN_GAIN = 3. # 1/s
+RETURN_GAIN = 4. # 1/s
 RETURN_JERK = 1.7 # m/s^3 - like a typical hand-driven turn exit
 RETURN_SPEED_BP = [0., 5.] # m/s - nothing centers the wheel at standstill
 RETURN_MAX_RATE_V = [0., 150.] # deg/s

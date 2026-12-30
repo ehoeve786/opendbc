@@ -29,6 +29,8 @@ HOLDING_TORQUE_SLOPE = 0.4 # Nm per m/s^2
 # at low speed a hand still resting on the wheel often turns it again, so it gets longer than an open one
 OPEN_HAND_TORQUE = 0.5 # Nm - an open hand usually reads under 0.3
 OPEN_HAND_TIME_V = [0.8, 0.3] # s - over RELEASE_SPEED_BP
+STILL_WHEEL_RATE = 15. # deg/s
+STILL_WHEEL_TIME_V = [0.5, 0.3] # s - over RELEASE_SPEED_BP, with an open hand the turn is likely over
 RESTING_HAND_TIME_V = [2., 0.3] # s - over RELEASE_SPEED_BP
 RESTING_HAND_RATE_BP = [10., 30.] # deg/s
 RESTING_HAND_TORQUE_V = [1., 0.3] # Nm - lighter on a moving wheel
@@ -52,6 +54,7 @@ class EarlyRelease(HandsOnPause):
     super().__init__()
     self.VM = VM
     self.open_hand_frames = 0
+    self.still_wheel_frames = 0
     self.torque_filter = FirstOrderFilter(0.0, RELEASE_FILTER_TAU, DT_CTRL)
 
   def is_firm_pull(self, CS: structs.CarState) -> bool:
@@ -61,9 +64,11 @@ class EarlyRelease(HandsOnPause):
     driver_torque = abs(CS.steeringTorque)
     resting = driver_torque < float(np.interp(abs(CS.steeringRateDeg), RESTING_HAND_RATE_BP, RESTING_HAND_TORQUE_V))
     self.hands_off_frames = self.hands_off_frames + 1 if resting else 0
-    # capped, as hands_off_frames restarts with each pause
+    # each is capped by the one before, as hands_off_frames restarts with each pause
     self.open_hand_frames = min(self.open_hand_frames + 1, self.hands_off_frames) if driver_torque < OPEN_HAND_TORQUE else 0
-    return (self.open_hand_frames * DT_CTRL >= float(np.interp(CS.vEgo, RELEASE_SPEED_BP, OPEN_HAND_TIME_V)) or
+    self.still_wheel_frames = min(self.still_wheel_frames + 1, self.open_hand_frames) if abs(CS.steeringRateDeg) < STILL_WHEEL_RATE else 0
+    return (self.still_wheel_frames * DT_CTRL >= float(np.interp(CS.vEgo, RELEASE_SPEED_BP, STILL_WHEEL_TIME_V)) or
+            self.open_hand_frames * DT_CTRL >= float(np.interp(CS.vEgo, RELEASE_SPEED_BP, OPEN_HAND_TIME_V)) or
             self.hands_off_frames * DT_CTRL >= float(np.interp(CS.vEgo, RELEASE_SPEED_BP, RESTING_HAND_TIME_V)))
 
   def update(self, lat_requested: bool, hands_on_level: int, CS: structs.CarState) -> bool:

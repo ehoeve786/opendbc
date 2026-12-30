@@ -482,6 +482,7 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
     # light and firm pulls while the car steers: early release, take back and the hand-led angle all stay within the limits
     rng = np.random.default_rng(0)
     released_frames = 0
+    taken_back_moving = 0
     for mads_only, speed in product((False, True), (1., 5., 10., 20., 30.)):
       self.setUp()
       CP_SP = CarParamsSP(flags=TeslaFlagsSP.COOP_STEERING.value)
@@ -493,6 +494,7 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
 
       max_angle = get_max_angle_vm(speed, self.VM, CarControllerParams)
       pull = planned_angle = 0.
+      lat_active = True
       for frame in range(3000):
         if frame % 75 == 0:
           pull = rng.choice([0., 0., 0.8, 1.3, 3.]) * rng.choice([-1, 1])
@@ -500,13 +502,18 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
         out.steeringTorque += (pull - out.steeringTorque) * 0.1
         released = early_release.update(True, 0, out)
         released_frames += released
+        taken_back_moving += not released and not lat_active and 15. < abs(out.steeringRateDeg) < 40.
+        lat_active = not released and (lat_active or abs(out.steeringRateDeg) < 40.)  # as in the car controller
         if frame % 2 == 0:
           self._rx(self._angle_meas_msg(out.steeringAngleDeg))
-          angle = coop.update(planned_angle, 0., not released, CP_SP, SimpleNamespace(out=out), self.VM).steeringAngleDeg
-          self.assertTrue(self._tx(self._angle_cmd_msg(angle, not released)), (mads_only, speed, frame))
-          step = out.steeringTorque if released else (angle - out.steeringAngleDeg) * 0.02 / 0.15
-          out.steeringAngleDeg = float(np.clip(out.steeringAngleDeg + step, -max_angle, max_angle))
+          angle = coop.update(planned_angle, 0., lat_active, CP_SP, SimpleNamespace(out=out), self.VM).steeringAngleDeg
+          self.assertTrue(self._tx(self._angle_cmd_msg(angle, lat_active)), (mads_only, speed, frame))
+          step = (angle - out.steeringAngleDeg) * 0.02 / 0.15 if lat_active else out.steeringTorque - 0.01 * out.steeringAngleDeg  # self-centers
+          angle_last = out.steeringAngleDeg
+          out.steeringAngleDeg = float(np.clip(angle_last + step, -max_angle, max_angle))
+          out.steeringRateDeg = (out.steeringAngleDeg - angle_last) / 0.02
     self.assertGreater(released_frames, 0)
+    self.assertGreater(taken_back_moving, 0)
 
 
 class TestTeslaStockSafety(TestTeslaSafetyBase):
