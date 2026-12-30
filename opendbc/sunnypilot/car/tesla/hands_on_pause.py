@@ -20,11 +20,10 @@ class HandsOnPause:
     """Reason to pause before the EPS drops angle control."""
     return False
 
-  def is_hands_off(self, CS: structs.CarState) -> bool:
-    return not CS.steeringPressed
-
-  def get_resume_time(self, CS: structs.CarState) -> float:
-    return RESUME_HANDS_OFF_TIME
+  def is_let_go(self, CS: structs.CarState) -> bool:
+    """Called every frame while paused."""
+    self.hands_off_frames = self.hands_off_frames + 1 if not CS.steeringPressed else 0
+    return self.hands_off_frames * DT_CTRL >= RESUME_HANDS_OFF_TIME
 
   def update(self, lat_requested: bool, hands_on_level: int, CS: structs.CarState) -> bool:
     if not lat_requested:
@@ -33,6 +32,5 @@ class HandsOnPause:
       self.paused = True
       self.hands_off_frames = 0
     elif self.paused:
-      self.hands_off_frames = self.hands_off_frames + 1 if self.is_hands_off(CS) else 0
-      self.paused = self.hands_off_frames * DT_CTRL < self.get_resume_time(CS)
+      self.paused = not self.is_let_go(CS)
     return self.paused
