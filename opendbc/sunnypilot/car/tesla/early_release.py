@@ -26,14 +26,16 @@ HOLDING_TORQUE_KNEE = 1.15 # Nm - reached around HOLDING_LAT_ACCEL_KNEE
 HOLDING_LAT_ACCEL_KNEE = 0.5 # m/s^2
 HOLDING_TORQUE_SLOPE = 0.4 # Nm per m/s^2
 
-# at low speed a hand still resting on the wheel often turns it again, so it gets longer than an open one
+# a steady hand on a still wheel only rests there. Any other light hand may still be turning, so at low speed it gets longer
+LIGHT_HAND_RATE_BP = [10., 30.] # deg/s
+LIGHT_HAND_TORQUE_V = [1., 0.3] # Nm - lighter on a moving wheel
+LIGHT_HAND_TIME_V = [2., 0.3] # s - over RELEASE_SPEED_BP
 OPEN_HAND_TORQUE = 0.5 # Nm - an open hand usually reads under 0.3
 OPEN_HAND_TIME_V = [0.8, 0.3] # s - over RELEASE_SPEED_BP
+STEADY_HAND_TIME_V = [0.4, 0.3] # s - over RELEASE_SPEED_BP
+STEADY_HAND_TORQUE_RANGE = 0.4 # Nm
 STILL_WHEEL_RATE = 15. # deg/s
-STILL_WHEEL_TIME_V = [0.5, 0.3] # s - over RELEASE_SPEED_BP, with an open hand the turn is likely over
-RESTING_HAND_TIME_V = [2., 0.3] # s - over RELEASE_SPEED_BP
-RESTING_HAND_RATE_BP = [10., 30.] # deg/s
-RESTING_HAND_TORQUE_V = [1., 0.3] # Nm - lighter on a moving wheel
+BEND_ANGLE = 20. # deg - past this a steady pull into the bend is steering
 
 
 def get_release_torque(driver_torque: float, steering_angle: float, vEgo: float, VM: VehicleModel) -> float:
@@ -54,7 +56,9 @@ class EarlyRelease(HandsOnPause):
     super().__init__()
     self.VM = VM
     self.open_hand_frames = 0
-    self.still_wheel_frames = 0
+    self.steady_hand_frames = 0
+    self.steady_torque_min = 0.0
+    self.steady_torque_max = 0.0
     self.torque_filter = FirstOrderFilter(0.0, RELEASE_FILTER_TAU, DT_CTRL)
 
   def is_firm_pull(self, CS: structs.CarState) -> bool:
@@ -62,14 +66,23 @@ class EarlyRelease(HandsOnPause):
 
   def is_let_go(self, CS: structs.CarState) -> bool:
     driver_torque = abs(CS.steeringTorque)
-    resting = driver_torque < float(np.interp(abs(CS.steeringRateDeg), RESTING_HAND_RATE_BP, RESTING_HAND_TORQUE_V))
-    self.hands_off_frames = self.hands_off_frames + 1 if resting else 0
-    # each is capped by the one before, as hands_off_frames restarts with each pause
+    light = driver_torque < float(np.interp(abs(CS.steeringRateDeg), LIGHT_HAND_RATE_BP, LIGHT_HAND_TORQUE_V))
+    # caps the other two, as it restarts with each pause
+    self.hands_off_frames = self.hands_off_frames + 1 if light else 0
     self.open_hand_frames = min(self.open_hand_frames + 1, self.hands_off_frames) if driver_torque < OPEN_HAND_TORQUE else 0
-    self.still_wheel_frames = min(self.still_wheel_frames + 1, self.open_hand_frames) if abs(CS.steeringRateDeg) < STILL_WHEEL_RATE else 0
-    return (self.still_wheel_frames * DT_CTRL >= float(np.interp(CS.vEgo, RELEASE_SPEED_BP, STILL_WHEEL_TIME_V)) or
+
+    self.steady_torque_min = min(self.steady_torque_min, CS.steeringTorque)
+    self.steady_torque_max = max(self.steady_torque_max, CS.steeringTorque)
+    if self.steady_hand_frames == 0 or self.steady_torque_max - self.steady_torque_min > STEADY_HAND_TORQUE_RANGE:
+      self.steady_hand_frames = 0
+      self.steady_torque_min = self.steady_torque_max = CS.steeringTorque
+    holds_bend = abs(CS.steeringAngleDeg) > BEND_ANGLE and CS.steeringTorque * math.copysign(1., CS.steeringAngleDeg) >= OPEN_HAND_TORQUE
+    still = abs(CS.steeringRateDeg) < STILL_WHEEL_RATE and not holds_bend
+    self.steady_hand_frames = min(self.steady_hand_frames + 1, self.hands_off_frames) if still else 0
+
+    return (self.steady_hand_frames * DT_CTRL >= float(np.interp(CS.vEgo, RELEASE_SPEED_BP, STEADY_HAND_TIME_V)) or
             self.open_hand_frames * DT_CTRL >= float(np.interp(CS.vEgo, RELEASE_SPEED_BP, OPEN_HAND_TIME_V)) or
-            self.hands_off_frames * DT_CTRL >= float(np.interp(CS.vEgo, RELEASE_SPEED_BP, RESTING_HAND_TIME_V)))
+            self.hands_off_frames * DT_CTRL >= float(np.interp(CS.vEgo, RELEASE_SPEED_BP, LIGHT_HAND_TIME_V)))
 
   def update(self, lat_requested: bool, hands_on_level: int, CS: structs.CarState) -> bool:
     self.torque_filter.update(CS.steeringTorque)
