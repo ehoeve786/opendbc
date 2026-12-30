@@ -16,6 +16,7 @@ from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.safety.tests.common import CANPackerSafety, away_round, round_speed, speeds_within_delta
 
 from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController
+from opendbc.sunnypilot.car.tesla.early_release import EarlyRelease
 from opendbc.sunnypilot.car.tesla.hands_on_pause import HANDS_ON_PAUSE_LEVEL
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP, TeslaSafetyFlagsSP
 
@@ -469,13 +470,45 @@ class TestTeslaSafetyBase(common.CarSafetyTest, common.AngleSteeringSafetyTest, 
         self._rx(self._angle_meas_msg(CS.out.steeringAngleDeg))
         apply_angle = apply_steer_angle_limits_vm(target, apply_angle, speed, CS.out.steeringAngleDeg, lat_active,
                                                   CarControllerParams, self.VM)
-        angle = coop.update(apply_angle, lat_active, CP_SP, CS, self.VM).steeringAngleDeg
+        angle = coop.update(target, apply_angle, lat_active, CP_SP, CS, self.VM).steeringAngleDeg
         self.assertTrue(self._tx(self._angle_cmd_msg(angle, lat_active)), (flags, speed, wheel, target, frame))
         if lat_active:
           CS.out.steeringAngleDeg += (angle - CS.out.steeringAngleDeg) * 0.02 / 0.15  # the wheel trails the command
         settled = settled + 1 if angle == target else 0
         if settled > 5:
           break
+
+  def test_hand_steering_commands_are_allowed(self):
+    # light and firm pulls while the car steers: early release, take back and the hand-led angle all stay within the limits
+    rng = np.random.default_rng(0)
+    released_frames = 0
+    for speed in (1., 5., 10., 20., 30.):
+      self.setUp()
+      CP_SP = CarParamsSP(flags=TeslaFlagsSP.COOP_STEERING.value)
+      coop, early_release = CoopSteeringCarController(), EarlyRelease(self.VM)
+      out = SimpleNamespace(vEgo=speed, vEgoRaw=speed, steeringAngleDeg=0., steeringTorque=0., steeringRateDeg=0.)
+      self._reset_speed_measurement(speed)
+      self._reset_angle_measurement(0)
+      self.safety.set_controls_allowed(True)
+
+      max_angle = get_max_angle_vm(speed, self.VM, CarControllerParams)
+      pull = planned_angle = 0.
+      for frame in range(3000):
+        if frame % 75 == 0:
+          pull = rng.choice([0., 0., 0.8, 1.3, 3.]) * rng.choice([-1, 1])
+          planned_angle = rng.uniform(-0.5, 0.5) * max_angle
+        out.steeringTorque += (pull - out.steeringTorque) * 0.1
+        released = early_release.update(True, 0, out)
+        released_frames += released
+        if frame % 2 == 0:
+          self._rx(self._angle_meas_msg(out.steeringAngleDeg))
+          angle = coop.update(planned_angle, 0., not released, CP_SP, SimpleNamespace(out=out), self.VM).steeringAngleDeg
+          self.assertTrue(self._tx(self._angle_cmd_msg(angle, not released)), (speed, frame))
+          step = out.steeringTorque if released else (angle - out.steeringAngleDeg) * 0.02 / 0.15
+          out.steeringAngleDeg = float(np.clip(out.steeringAngleDeg + step, -max_angle, max_angle))
+    self.assertGreater(released_frames, 0)
+
+
 class TestTeslaStockSafety(TestTeslaSafetyBase):
 
   LONGITUDINAL = False

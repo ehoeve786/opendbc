@@ -7,7 +7,9 @@ from opendbc.car.tesla.teslacan import TeslaCAN
 from opendbc.car.tesla.values import CarControllerParams
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController
+from opendbc.sunnypilot.car.tesla.early_release import EarlyRelease
 from opendbc.sunnypilot.car.tesla.hands_on_pause import HandsOnPause
+from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
 
 def get_safety_CP():
@@ -21,7 +23,6 @@ class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP, CP_SP):
     CarControllerBase.__init__(self, dbc_names, CP, CP_SP)
     self.coop_steer = CoopSteeringCarController()
-    self.hands_on_pause = HandsOnPause()
     self.apply_angle_last = 0
     self.accel_sent = 0.
     self.lat_active = False
@@ -30,6 +31,7 @@ class CarController(CarControllerBase):
 
     # Vehicle model used for lateral limiting
     self.VM = VehicleModel(get_safety_CP())
+    self.steer_pause = EarlyRelease(self.VM) if CP_SP.flags & TeslaFlagsSP.COOP_STEERING.value else HandsOnPause()
 
   def update(self, CC, CC_SP, CS, now_nanos):
     actuators = CC.actuators
@@ -38,7 +40,7 @@ class CarController(CarControllerBase):
     # Wait until the override condition clears before steering
     # Canceling is done on rising edge of CS.out.steeringDisengage and is handled generically with CC.cruiseControl.cancel
     # Tesla angle signals are filtered - block engagement on high rate to avoid commanding a lagging value on entry.
-    paused = self.hands_on_pause.update(CC.latActive, CS.hands_on_level, CS.out.steeringPressed)
+    paused = self.steer_pause.update(CC.latActive, CS.hands_on_level, CS.out)
     # Panda blocks angle control during the car's own lane keep, so don't start until that ends
     self.lat_active = (CC.latActive and not CS.out.steeringDisengage and not paused
                        and (self.lat_active or (abs(CS.out.steeringRateDeg) < 40.0 and not CS.stock_lane_keep)))
@@ -48,7 +50,8 @@ class CarController(CarControllerBase):
       self.apply_angle_last = apply_steer_angle_limits_vm(actuators.steeringAngleDeg, self.apply_angle_last, CS.out.vEgoRaw, CS.out.steeringAngleDeg,
                                                           self.lat_active, CarControllerParams, self.VM)
 
-      can_sends.append(self.tesla_can.create_steering_control(*self.coop_steer.update(self.apply_angle_last, self.lat_active, self.CP_SP, CS, self.VM)))
+      can_sends.append(self.tesla_can.create_steering_control(*self.coop_steer.update(actuators.steeringAngleDeg, self.apply_angle_last, self.lat_active,
+                                                                                       self.CP_SP, CS, self.VM)))
 
     if self.frame % 10 == 0:
       can_sends.append(self.tesla_can.create_steering_allowed())
@@ -73,7 +76,7 @@ class CarController(CarControllerBase):
     # TODO: HUD control
     new_actuators = actuators.as_builder()
     # sent angle without the driver's share in cooperative steering, so controlsd can compare it with its own ask
-    new_actuators.steeringAngleDeg = float(self.coop_steer.coop_apply_angle_sat_last - self.coop_steer.angle_override)
+    new_actuators.steeringAngleDeg = float(self.coop_steer.planned_angle_applied)
     new_actuators.accel = self.accel_sent
 
     self.frame += 1
