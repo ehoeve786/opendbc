@@ -9,6 +9,7 @@ from opendbc.car.vehicle_model import VehicleModel
 from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController
 from opendbc.sunnypilot.car.tesla.early_release import EarlyRelease, START_MAX_RATE
 from opendbc.sunnypilot.car.tesla.hands_on_pause import HandsOnPause
+from opendbc.sunnypilot.car.tesla.turn_signal import TurnSignal, create_turn_signal
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
 
@@ -32,6 +33,11 @@ class CarController(CarControllerBase):
     # Vehicle model used for lateral limiting
     self.VM = VehicleModel(get_safety_CP())
     self.steer_pause = EarlyRelease(self.VM) if CP_SP.flags & TeslaFlagsSP.COOP_STEERING.value else HandsOnPause()
+
+    self.turn_signal = None
+    if CP_SP.flags & TeslaFlagsSP.TURN_SIGNAL_TEST:
+      self.turn_signal = TurnSignal()
+      self.packer_adas = CANPacker(dbc_names[Bus.adas])
 
   def update(self, CC, CC_SP, CS, now_nanos):
     actuators = CC.actuators
@@ -72,6 +78,12 @@ class CarController(CarControllerBase):
       if CC.cruiseControl.cancel:
         cntr = (CS.das_control["DAS_controlCounter"] + 1) % 8
         can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, True))
+
+    if self.turn_signal is not None:
+      request = self.turn_signal.update(CS, CC.enabled or CC.latActive)
+      if request:
+        can_sends.append(create_turn_signal(self.packer_adas, CS.body_controls, request))
+      CS.turn_signal_side, CS.turn_signal_status = self.turn_signal.side, self.turn_signal.status
 
     # TODO: HUD control
     new_actuators = actuators.as_builder()

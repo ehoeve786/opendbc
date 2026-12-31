@@ -23,7 +23,7 @@ PASSIVE_MESSAGES = {
   Bus.party: ("ESP_wheelSpeeds",),
   Bus.ap_party: ("DAS_road",),
   Bus.adas: ("ID252BMS_powerAvailable", "DAS_bodyControls", "APP_VC_infoMessage", "DI_chassisControlStatus",
-             "APP_pedestrianDetection", "ID309GPSLatLong"),
+             "APP_pedestrianDetection", "ID309GPSLatLong", "SCCM_leftStalk"),
 }
 
 
@@ -126,6 +126,12 @@ class CarStateExt:
     self.ss_since = self.ss_last = 0
     self.bsm_t, self.near_t = [0, 0], [0, 0]  # last blind spot warning / DAS_carLog car near, per side (ns)
     self.dashkit_seen = False  # the lane change gate applies once DashKit frames have come
+    # turn signal test
+    self.body_controls: dict[str, float] = {}
+    self.body_controls_ts = 0
+    self.body_controls_fresh = False
+    self.turn_stalk: int | None = None  # 0 at rest, None when stale
+    self.turn_signal_side = self.turn_signal_status = 0
 
   def update_ext(self, ret: structs.CarState, ret_sp: structs.CarStateSP,
                  can_parsers: dict[StrEnum, CANParser]) -> list[structs.CarState.ButtonEvent]:
@@ -148,6 +154,8 @@ class CarStateExt:
         button_events = create_button_events(self.active_touch_points, prev_active_touch_points, {finger_count: ButtonType.lkas})
 
       self.update_vehicle_bus(ret_sp, cp_adas)
+      if self.CP_SP.flags & TeslaFlagsSP.TURN_SIGNAL_TEST:
+        self.update_turn_signal(ret_sp, cp_adas)
     cp_party = can_parsers[Bus.party]
 
     cp_ap_party = can_parsers[Bus.ap_party]
@@ -235,6 +243,15 @@ class CarStateExt:
   def line_dist(self, t: int, v_ego: float) -> float:
     # held stop line distance, dead-reckoned to time t (ns)
     return self.line[0] - v_ego * (t - self.line[1]) * 1e-9
+
+  def update_turn_signal(self, ret_sp: structs.CarStateSP, cp) -> None:
+    self.body_controls = dict(cp.vl["DAS_bodyControls"])
+    self.body_controls_ts = cp.ts_nanos["DAS_bodyControls"]["DAS_turnIndicatorRequest"]
+    self.body_controls_fresh = self.body_controls_ts > 0 and cp._last_update_nanos - self.body_controls_ts < PASSIVE_FRESH_NS
+    stalk_ts = cp.ts_nanos["SCCM_leftStalk"]["SCCM_turnIndicatorStalkStatus"]
+    fresh = stalk_ts > 0 and cp._last_update_nanos - stalk_ts < FRESH_NS
+    self.turn_stalk = int(cp.vl["SCCM_leftStalk"]["SCCM_turnIndicatorStalkStatus"]) if fresh else None
+    ret_sp.turnSignalSide, ret_sp.turnSignalStatus = int(self.turn_signal_side), int(self.turn_signal_status)
 
   @staticmethod
   def update_vehicle_bus(ret_sp: structs.CarStateSP, cp) -> None:

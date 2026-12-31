@@ -349,6 +349,14 @@ typedef struct {
   bool tesla_autopark;
   bool tesla_autopark_prev;
   bool tesla_hands_on_pause;  // EPAS hands on level 3, no angle control until it drops
+  // turn signal test
+  bool tesla_park;
+  uint32_t tesla_gear_ts;
+  uint8_t tesla_body_controls[7];   // the car's latest DAS_bodyControls, without its checksum
+  uint32_t tesla_body_controls_ts;
+  bool tesla_body_controls_unused;  // valid, and no request sent on it yet
+  bool tesla_signal_on;             // left or right sent and not cancelled
+  uint32_t tesla_signal_ts;         // the first of those
 
   bool volkswagen_set_button_prev;
   bool volkswagen_resume_button_prev;

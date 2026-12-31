@@ -193,3 +193,6 @@ class CarStateSP:
   lcGated: bool = auto_field()
   lcLeftOk: bool = auto_field()
   lcRightOk: bool = auto_field()
+  # Tesla turn signal test
+  turnSignalSide: int = auto_field()  # ours: 0 none, 1 left, 2 right
+  turnSignalStatus: int = auto_field()  # Status in turn_signal.py
