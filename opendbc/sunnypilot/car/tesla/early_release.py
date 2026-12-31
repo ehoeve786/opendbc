@@ -27,7 +27,8 @@ HOLDING_LAT_ACCEL_KNEE = 0.5 # m/s^2
 HOLDING_TORQUE_SLOPE = 0.4 # Nm per m/s^2
 
 # the hand has let go once it is open, or steady on a still wheel, for this long
-LET_GO_FRAMES = round(0.3 / DT_CTRL)
+LET_GO_TIME = 0.2 # s
+LET_GO_FRAMES = round(LET_GO_TIME / DT_CTRL)
 START_MAX_RATE = 40. # deg/s - no start on a faster wheel, its measured angle lags
 OPEN_HAND_TORQUE = 0.5 # Nm - an open hand usually reads under 0.3
 KNOCK_FRAMES = 2 # taken off per frame over that, as the wheel's own weight can briefly read more
@@ -37,7 +38,7 @@ BEND_ANGLE = 20. # deg - past this a steady pull into the bend is steering
 # any other light hand may still be turning, so at low speed it gets longer
 LIGHT_HAND_RATE_BP = [10., 30.] # deg/s
 LIGHT_HAND_TORQUE_V = [1., 0.3] # Nm - lighter on a moving wheel
-LIGHT_HAND_TIME_V = [2., 0.3] # s - over RELEASE_SPEED_BP
+LIGHT_HAND_TIME_V = [2., LET_GO_TIME] # s - over RELEASE_SPEED_BP
 
 # a hand that only shifted its grip gets the wheel back with a light pull, once per firm pull so a resting hand can't keep doing it
 REGRIP_FRAMES = round(0.5 / DT_CTRL) # after the wheel is taken back
