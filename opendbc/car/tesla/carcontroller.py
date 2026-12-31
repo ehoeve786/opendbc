@@ -35,8 +35,8 @@ class CarController(CarControllerBase):
     self.steer_pause = EarlyRelease(self.VM) if CP_SP.flags & TeslaFlagsSP.COOP_STEERING.value else HandsOnPause()
 
     self.turn_signal = None
-    if CP_SP.flags & TeslaFlagsSP.TURN_SIGNAL_TEST:
-      self.turn_signal = TurnSignal()
+    if CP_SP.flags & TeslaFlagsSP.TURN_SIGNALS:
+      self.turn_signal = TurnSignal(test=bool(CP_SP.flags & TeslaFlagsSP.TURN_SIGNAL_TEST))
       self.packer_adas = CANPacker(dbc_names[Bus.adas])
 
   def update(self, CC, CC_SP, CS, now_nanos):
@@ -79,11 +79,7 @@ class CarController(CarControllerBase):
         cntr = (CS.das_control["DAS_controlCounter"] + 1) % 8
         can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, True))
 
-    if self.turn_signal is not None:
-      request = self.turn_signal.update(CS, CC.enabled or CC.latActive)
-      if request:
-        can_sends.append(create_turn_signal(self.packer_adas, CS.body_controls, request))
-      CS.turn_signal_side, CS.turn_signal_status = self.turn_signal.side, self.turn_signal.status
+    can_sends += self.update_turn_signal(CS, CC.enabled or CC.latActive, self.lat_active, CC_SP.turnSignal)
 
     # TODO: HUD control
     new_actuators = actuators.as_builder()
@@ -93,3 +89,11 @@ class CarController(CarControllerBase):
 
     self.frame += 1
     return new_actuators, can_sends
+
+  def update_turn_signal(self, CS, engaged: bool = True, steering: bool = False, wanted: int = 0) -> list[tuple[int, bytes, int]]:
+    """Without arguments it ends a highway signal, for when the controls stopped."""
+    if self.turn_signal is None:
+      return []
+    request = self.turn_signal.update(CS, engaged, steering, wanted)
+    CS.turn_signal_side, CS.turn_signal_status = self.turn_signal.side, self.turn_signal.status
+    return [create_turn_signal(self.packer_adas, CS.body_controls, request)] if request else []

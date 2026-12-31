@@ -809,18 +809,20 @@ class TestTeslaVehicleBusSafety(TestTeslaSafetyBase):
         self.assertEqual(-1, self.safety.get_mads_button_press())  # UNAVAILABLE
 
 
-class TestTeslaTurnSignalSafety(TestTeslaVehicleBusSafety):
-  """Turn signal test: left and right in Park only, each a copy of the car's latest DAS_bodyControls"""
+class TestTeslaTurnSignalSafetyBase(TestTeslaVehicleBusSafety):
+  """Turn signal requests: each a copy of the car's latest DAS_bodyControls"""
 
   TX_MSGS = [*TestTeslaSafetyBase.TX_MSGS, [MSG_DAS_bodyControls, CANBUS.vehicle]]
   LEFT, RIGHT, CANCEL = 1, 2, 3
-  PARK = 1
+  PARK, DRIVE = 1, 4
+  GEAR = PARK
+  FLAGS = 0
   MAX_TIME_US = 10_000_000
   RESET_TIME_US = 15_000_000
 
   def setUp(self):
     super().setUp()
-    self._safety_param_sp |= TeslaSafetyFlagsSP.TURN_SIGNAL_TEST
+    self._safety_param_sp |= self.FLAGS
     self.safety.set_current_safety_param_sp(self._safety_param_sp)
     self.safety.set_safety_hooks(CarParams.SafetyModel.tesla, self.SAFETY_PARAM)
     self.safety.init_tests()
@@ -847,16 +849,11 @@ class TestTeslaTurnSignalSafety(TestTeslaVehicleBusSafety):
 
   def _car_frame(self, **kwargs):
     self.counter += 1
-    self._rx(self._gear_msg(self.PARK))
+    self._rx(self._gear_msg(self.GEAR))
     self._rx(self._body_msg(0, self.counter, **kwargs))
 
   def _request(self, request, **kwargs):
     return self._tx(self._body_msg(request, self.counter + 1, **kwargs))
-
-  def test_requests_in_park(self):
-    for request in range(4):
-      self._car_frame()
-      self.assertEqual(request != 0, self._request(request))
 
   def test_nothing_before_the_cars_frame(self):
     for request in (self.LEFT, self.CANCEL):
@@ -864,6 +861,7 @@ class TestTeslaTurnSignalSafety(TestTeslaVehicleBusSafety):
 
   def test_once_per_car_frame(self):
     for first, second in product((self.LEFT, self.RIGHT, self.CANCEL), repeat=2):
+      self._wait(self.RESET_TIME_US)
       self._car_frame()
       self.assertTrue(self._request(first))
       self.assertFalse(self._request(second))
@@ -876,12 +874,13 @@ class TestTeslaTurnSignalSafety(TestTeslaVehicleBusSafety):
     for request, delay in product((self.LEFT, self.CANCEL), (0, 100_000, 100_001, 1_000_000)):
       self._car_frame()
       self._wait(delay)
-      self._rx(self._gear_msg(self.PARK))
+      self._rx(self._gear_msg(self.GEAR))
       self.assertEqual(delay <= 100_000, self._request(request), delay)
 
   def test_only_the_request_bits_may_differ(self):
     free_bits = {8, 9, 17, 18, 19, 20}  # DAS_turnIndicatorRequest and its reason
     for request, bit in product((self.LEFT, self.CANCEL), range(56)):
+      self._wait(self.RESET_TIME_US)
       self._car_frame()
       dat = bytearray(self._body_msg(request, self.counter + 1)[0].data)[:7]
       dat[bit // 8] ^= 1 << (bit % 8)
@@ -912,6 +911,75 @@ class TestTeslaTurnSignalSafety(TestTeslaVehicleBusSafety):
       self._rx(self.packer.make_can_msg_safety("DI_systemStatus", 1 if bus == 0 else 2, {"DI_gear": 4}))
       self.assertFalse(self._request(self.LEFT, bus=bus))
     self.assertTrue(self._request(self.LEFT))
+
+  def test_autopark_blocks_requests(self):
+    self._car_frame()
+    for request in (self.LEFT, self.CANCEL):
+      self._rx(self._pcm_status_msg(False, self.autopark_states["SELFPARK_STARTED"]))
+      self._car_frame()
+      self.assertFalse(self._request(request))
+      self._rx(self._pcm_status_msg(False, 0))
+      self.assertTrue(self._request(request))
+
+  def test_sender_is_accepted(self):
+    # the car controller's side: every frame it sends has to pass, whatever happens to the lamp and with up to 90 ms on the way
+    highway = self.GEAR == self.DRIVE
+    rng = np.random.default_rng(0)
+    parser = CANParser("tesla_model3_vehicle", [("DAS_bodyControls", float("nan"))], CANBUS.vehicle)
+    turn_signal, lamp, ends = TurnSignal(), Request.NONE, set()
+    wanted, start = Request.NONE, 0  # by the highway lane change, which keeps its signals apart
+    CS = SimpleNamespace(body_controls_ts=0, body_controls_fresh=True, turn_stalk=0, summon=False, out=SimpleNamespace(
+      gearShifter=CarState.GearShifter.drive if highway else CarState.GearShifter.park, standstill=not highway, vEgoRaw=30,
+      leftBlinker=False, rightBlinker=False, accFaulted=False, invalidLkasSetting=False))
+    for frame in range(1, 60_000):
+      self._wait(10_000)
+      if frame % 50 == 0:
+        self._car_frame()
+        parser.update([(self.time_us, [(MSG_DAS_bodyControls, bytes(self._body_msg(0, self.counter)[0].data)[:8], CANBUS.vehicle)])])
+        CS.body_controls, CS.body_controls_ts = parser.vl["DAS_bodyControls"], self.time_us
+      if frame % 200 == 0 and not highway:
+        turn_signal.commands.append(rng.choice([Request.LEFT, Request.RIGHT, Request.CANCEL, Request.NONE, Request.NONE]))
+      elif frame % 200 == 0 and wanted:
+        wanted = rng.choice([wanted, wanted, Request.NONE])
+      elif frame % 200 == 0 and frame - start > 1100:
+        wanted, start = rng.choice([Request.LEFT, Request.RIGHT]), frame
+      CS.turn_stalk = 4 if rng.random() < 0.0005 else 0
+      if CS.turn_stalk or rng.random() < 0.0002:
+        lamp = Request.NONE
+      CS.out.leftBlinker, CS.out.rightBlinker = lamp == Request.LEFT, lamp == Request.RIGHT
+      request = turn_signal.update(CS, highway, highway, wanted)
+      ends.add(turn_signal.status)
+      if request:
+        self.safety.set_timer((self.time_us + int(rng.integers(90_000))) % 2 ** 32)
+        addr, dat, bus = create_turn_signal(self.packer_adas, CS.body_controls, request)
+        self.assertTrue(self._tx(libsafety_py.make_CANPacket(addr, bus, dat)), (frame, request))
+        if rng.random() < 0.8:
+          lamp = request if request != Request.CANCEL else Request.NONE
+    self.assertLessEqual({Status.ON, Status.STALK, Status.LOCKED, Status.OFF} | (set() if highway else {Status.TIMEOUT}), ends)
+
+  def test_off_without_the_setting(self):
+    for param_sp in (0, TeslaSafetyFlagsSP.HAS_VEHICLE_BUS, self.FLAGS):
+      self.safety.set_current_safety_param_sp(param_sp)
+      self.safety.set_safety_hooks(CarParams.SafetyModel.tesla, self.SAFETY_PARAM)
+      self.safety.init_tests()
+      cfg = self.safety.safety_a.setup.current_safety_config
+      self.assertNotIn(MSG_DAS_bodyControls, [cfg.tx_msgs[i].addr for i in range(cfg.tx_msgs_len)])
+      for request in range(4):
+        self._car_frame()
+        self.assertFalse(self._request(request))
+      self.assertFalse(self.safety.safety_a.state.tesla_park)
+      self.assertEqual(bytes(7), bytes(self.safety.safety_a.state.tesla_body_controls))
+
+
+class TestTeslaTurnSignalSafety(TestTeslaTurnSignalSafetyBase):
+  """Turn signal test: left and right in Park only"""
+
+  FLAGS = TeslaSafetyFlagsSP.TURN_SIGNAL_TEST
+
+  def test_requests_in_park(self):
+    for request in range(4):
+      self._car_frame()
+      self.assertEqual(request != 0, self._request(request))
 
   def test_left_and_right_only_in_park(self):
     for gear, request in product(range(8), (self.LEFT, self.RIGHT, self.CANCEL)):
@@ -951,14 +1019,6 @@ class TestTeslaTurnSignalSafety(TestTeslaVehicleBusSafety):
       self.assertTrue(self._tx(self._angle_cmd_msg(0, False, increment_timer=False)))
       self.safety.set_controls_allowed_lateral(False)
 
-  def test_autopark_blocks_requests(self):
-    for request in (self.LEFT, self.CANCEL):
-      self._rx(self._pcm_status_msg(False, self.autopark_states["SELFPARK_STARTED"]))
-      self._car_frame()
-      self.assertFalse(self._request(request))
-      self._rx(self._pcm_status_msg(False, 0))
-      self.assertTrue(self._request(request))
-
   def test_time_limit(self):
     # 10 s from the first left or right, then nothing until 15 s, also where the timer wraps around
     for start in (1_000_000, 2 ** 32 - 1_000_000, 2 ** 32 - 12_000_000):
@@ -993,51 +1053,123 @@ class TestTeslaTurnSignalSafety(TestTeslaVehicleBusSafety):
     self._car_frame()
     self.assertTrue(self._request(self.RIGHT))
 
-  def test_sender_is_accepted(self):
-    # the car controller's side: every frame it sends has to pass, whatever happens to the lamp and with up to 90 ms on the way
-    rng = np.random.default_rng(0)
-    parser = CANParser("tesla_model3_vehicle", [("DAS_bodyControls", float("nan"))], CANBUS.vehicle)
-    turn_signal, lamp, ends = TurnSignal(), Request.NONE, set()
-    CS = SimpleNamespace(body_controls_ts=0, body_controls_fresh=True, turn_stalk=0, summon=False, out=SimpleNamespace(
-      gearShifter=CarState.GearShifter.park, standstill=True, leftBlinker=False, rightBlinker=False, accFaulted=False, invalidLkasSetting=False))
-    for frame in range(1, 60_000):
-      self._wait(10_000)
-      if frame % 50 == 0:
-        self._car_frame()
-        parser.update([(self.time_us, [(MSG_DAS_bodyControls, bytes(self._body_msg(0, self.counter)[0].data)[:8], CANBUS.vehicle)])])
-        CS.body_controls, CS.body_controls_ts = parser.vl["DAS_bodyControls"], self.time_us
-      if frame % 200 == 0:
-        turn_signal.commands.append(rng.choice([Request.LEFT, Request.RIGHT, Request.CANCEL, Request.NONE, Request.NONE]))
-      CS.turn_stalk = 4 if rng.random() < 0.0005 else 0
-      if CS.turn_stalk or rng.random() < 0.0002:
-        lamp = Request.NONE
-      CS.out.leftBlinker, CS.out.rightBlinker = lamp == Request.LEFT, lamp == Request.RIGHT
-      request = turn_signal.update(CS, False)
-      ends.add(turn_signal.status)
-      if request:
-        self.safety.set_timer((self.time_us + int(rng.integers(90_000))) % 2 ** 32)
-        addr, dat, bus = create_turn_signal(self.packer_adas, CS.body_controls, request)
-        self.assertTrue(self._tx(libsafety_py.make_CANPacket(addr, bus, dat)), (frame, request))
-        if rng.random() < 0.8:
-          lamp = request if request != Request.CANCEL else Request.NONE
-    self.assertLessEqual({Status.ON, Status.STALK, Status.TIMEOUT, Status.LOCKED, Status.OFF}, ends)
-
-  def test_off_without_the_setting(self):
-    for param_sp in (0, TeslaSafetyFlagsSP.HAS_VEHICLE_BUS, TeslaSafetyFlagsSP.TURN_SIGNAL_TEST):
-      self.safety.set_current_safety_param_sp(param_sp)
-      self.safety.set_safety_hooks(CarParams.SafetyModel.tesla, self.SAFETY_PARAM)
-      self.safety.init_tests()
-      cfg = self.safety.safety_a.setup.current_safety_config
-      self.assertNotIn(MSG_DAS_bodyControls, [cfg.tx_msgs[i].addr for i in range(cfg.tx_msgs_len)])
-      for request in range(4):
-        self._car_frame()
-        self.assertFalse(self._request(request))
-      self.assertFalse(self.safety.safety_a.state.tesla_park)
-      self.assertEqual(bytes(7), bytes(self.safety.safety_a.state.tesla_body_controls))
-
 
 class TestTeslaTurnSignalLongitudinalSafety(TestTeslaTurnSignalSafety, TestTeslaLongitudinalSafety):
   LONGITUDINAL = True
+
+
+class TestTeslaHighwayTurnSignalSafety(TestTeslaTurnSignalSafetyBase):
+  """Highway lane change: left and right while steering at speed"""
+
+  FLAGS = TeslaSafetyFlagsSP.TURN_SIGNAL_HIGHWAY
+  GEAR = TestTeslaTurnSignalSafetyBase.DRIVE
+
+  def setUp(self):
+    super().setUp()
+    self.driving = False
+
+  def _car_frame(self, **kwargs):
+    if not self.driving:
+      self._drive()
+    super()._car_frame(**kwargs)
+
+  def _drive(self):
+    self.driving = True
+    self._wait(self.MAX_TIME_US)
+    self._reset_speed_measurement(30)
+    self.safety.set_controls_allowed_lateral(True)
+    self._steer(True)
+
+  def _steer(self, steer):
+    self._reset_angle_measurement(0)
+    self.safety.set_desired_angle_last(0)
+    self.assertTrue(self._tx(self._angle_cmd_msg(0, steer, increment_timer=False)))
+
+  def _test_signal(self, allowed):
+    for request in (self.CANCEL, self.LEFT, self.CANCEL, self.RIGHT):
+      self._wait(self.RESET_TIME_US)
+      self._car_frame()
+      self.assertEqual(allowed or request == self.CANCEL, self._request(request), request)
+
+  def test_requests_while_steering(self):
+    self._test_signal(True)
+    self._steer(False)
+    self._test_signal(False)
+
+  def test_left_and_right_only_while_allowed_to_steer(self):
+    self._drive()
+    for controls_allowed, lateral in product((False, True), repeat=2):
+      self.safety.set_controls_allowed(controls_allowed)
+      self.safety.set_controls_allowed_lateral(lateral)
+      self._test_signal(controls_allowed or lateral)
+
+  def test_left_and_right_only_at_speed(self):
+    self._drive()
+    for speed in (0, 39.5, 40.5, 100):
+      self._reset_speed_measurement(speed / 3.6)
+      self._test_signal(speed > 40)
+    # one slow sample is enough to refuse
+    self._rx(self._speed_msg(39.5 / 3.6))
+    self._test_signal(False)
+
+  def test_not_in_park(self):
+    self.driving = True
+    self._rx(self._vehicle_moving_msg(0))
+    self._reset_speed_measurement(0)
+    self._steer(False)
+    self.safety.set_controls_allowed_lateral(False)
+    self._rx(self._gear_msg(self.PARK))
+    self._test_signal(False)
+
+  def test_one_side_at_a_time(self):
+    for first, second in ((self.LEFT, self.RIGHT), (self.RIGHT, self.LEFT)):
+      self._wait(self.RESET_TIME_US)
+      for request, should_tx in ((first, True), (second, False), (first, True), (self.CANCEL, True), (second, False), (first, False)):
+        self._car_frame()
+        self.assertEqual(should_tx, self._request(request), (first, request))
+
+  def test_time_between_signals(self):
+    # 10 s from the start of the last one, however it ended
+    for elapsed in (self.MAX_TIME_US - 1, self.MAX_TIME_US):
+      self._wait(self.RESET_TIME_US)
+      self._car_frame()
+      self.assertTrue(self._request(self.LEFT))
+      self._wait(1_000_000)
+      self._car_frame()
+      self.assertTrue(self._request(self.CANCEL))
+      self._wait(elapsed - 1_000_000)
+      self._car_frame()
+      self.assertEqual(elapsed >= self.MAX_TIME_US, self._request(self.RIGHT))
+
+  def test_timer_wraps_around(self):
+    self._car_frame()
+    self.assertTrue(self._request(self.LEFT))
+    self._wait(self.RESET_TIME_US)
+    self._car_frame()
+    self._wait(2 ** 32 - self.RESET_TIME_US)
+    self._car_frame()
+    self.assertTrue(self._request(self.RIGHT))
+
+  def test_time_limit(self):
+    for elapsed, should_tx in ((self.MAX_TIME_US - 1, True), (self.MAX_TIME_US, False), (self.RESET_TIME_US - 1, False), (self.RESET_TIME_US, True)):
+      self._wait(self.RESET_TIME_US)
+      self._car_frame()
+      self.assertTrue(self._request(self.LEFT))
+      self._wait(elapsed)
+      self._car_frame()
+      self.assertEqual(should_tx, self._request(self.LEFT), elapsed)
+      if elapsed == self.MAX_TIME_US:
+        self.assertTrue(self._request(self.CANCEL))
+
+
+class TestTeslaHighwayTurnSignalLongitudinalSafety(TestTeslaHighwayTurnSignalSafety, TestTeslaLongitudinalSafety):
+  LONGITUDINAL = True
+
+
+class TestTeslaBothTurnSignalsSafety(TestTeslaTurnSignalSafety):
+  """The highway lane change adds nothing in Park"""
+
+  FLAGS = TeslaSafetyFlagsSP.TURN_SIGNAL_TEST | TeslaSafetyFlagsSP.TURN_SIGNAL_HIGHWAY
 
 
 if __name__ == "__main__":

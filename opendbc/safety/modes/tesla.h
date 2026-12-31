@@ -16,7 +16,7 @@
 #define TESLA_VEHICLE_BUS_ADDR_CHECK \
   {.msg = {{0x3DF, 1, 8, 2U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true, .ignore_frequency_check = true}, { 0 }, { 0 }}},    /* UI_status2 */ \
 
-// Turn signal test only. DAS_bodyControls (~2 Hz) ends controls after 10 s without it, but not on a bad checksum, see tesla_turn_signal_rx
+// Turn signals only. DAS_bodyControls (~2 Hz) ends controls after 10 s without it, but not on a bad checksum, see tesla_turn_signal_rx
 #define TESLA_TURN_SIGNAL_RX_CHECKS \
   {.msg = {{0x118, 0, 8, 100U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  /* DI_systemStatus (gear) */ \
   {.msg = {{0x3E9, 1, 8, 1U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true, .ignore_frequency_check = true}, { 0 }, { 0 }}},    /* DAS_bodyControls */ \
@@ -113,6 +113,7 @@ static void tesla_latch_rising_edge(bool now, bool *prev, bool *latched, bool en
 }
 
 static void tesla_turn_signal_rx(const CANPacket_t *msg) {
+  const uint32_t TESLA_SIGNAL_MAX_TIME = 10000000U;  // since the first left or right
   const uint32_t TESLA_SIGNAL_RESET_TIME = 15000000U;
 
   if (msg_matches(msg, 0x118U, 0U)) {
@@ -127,8 +128,12 @@ static void tesla_turn_signal_rx(const CANPacket_t *msg) {
     safety.tesla_body_controls_ts = safety_ts;
     safety.tesla_body_controls_unused = tesla_get_checksum(msg) == tesla_compute_checksum(msg);
 
-    if (safety_get_ts_elapsed(safety_ts, safety.tesla_signal_ts) >= TESLA_SIGNAL_RESET_TIME) {
-      safety.tesla_signal_on = false;
+    uint32_t elapsed = safety_get_ts_elapsed(safety_ts, safety.tesla_signal_ts);
+    if (elapsed >= TESLA_SIGNAL_MAX_TIME) {
+      safety.tesla_signal_recent = false;
+    }
+    if (elapsed >= TESLA_SIGNAL_RESET_TIME) {
+      safety.tesla_signal = 0U;
     }
   }
 }
@@ -138,7 +143,7 @@ static bool tesla_turn_signal_tx(const CANPacket_t *msg) {
   const uint8_t TESLA_SIGNAL_COPIED_BITS[7] = {0xFFU, 0xFCU, 0xE1U, 0xFFU, 0xFFU, 0xFFU, 0x0FU};
   const uint32_t TESLA_SIGNAL_MAX_DELAY = 100000U;    // since the car's frame
   const uint32_t TESLA_SIGNAL_MAX_GEAR_AGE = 500000U;
-  const uint32_t TESLA_SIGNAL_MAX_TIME = 10000000U;   // since the first left or right
+  const float TESLA_SIGNAL_MIN_SPEED = 40.f * KPH_TO_MS;  // while driving
 
   uint8_t request = msg->data[1] & 0x03U;  // DAS_turnIndicatorRequest
   bool cancel = request == 3U;
@@ -158,22 +163,29 @@ static bool tesla_turn_signal_tx(const CANPacket_t *msg) {
     allowed = false;
   }
 
-  // Left and right only in Park and not engaged, for a limited time. Cancel always
+  // Left and right for a limited time, in Park and not engaged or while steering at speed. Cancel always
   if (!cancel) {
-    bool parked = safety.tesla_park && !safety.vehicle_moving &&
-                  (safety_get_ts_elapsed(safety_ts, safety.tesla_gear_ts) <= TESLA_SIGNAL_MAX_GEAR_AGE);
-    bool timed_out = safety.tesla_signal_on && (safety_get_ts_elapsed(safety_ts, safety.tesla_signal_ts) >= TESLA_SIGNAL_MAX_TIME);
-    if (!parked || safety.controls_allowed || safety.tesla_steering || timed_out) {
+    bool parked = safety_setup.tesla_turn_signal_test && safety.tesla_park && !safety.vehicle_moving &&
+                  (safety_get_ts_elapsed(safety_ts, safety.tesla_gear_ts) <= TESLA_SIGNAL_MAX_GEAR_AGE) &&
+                  !safety.controls_allowed && !safety.tesla_steering;
+    // while driving one side at a time, and the next one 10 s after the last one started
+    bool same_or_next = (safety.tesla_signal == 0U) ? !safety.tesla_signal_recent : (request == safety.tesla_signal);
+    bool driving = safety_setup.tesla_turn_signal_highway && safety.tesla_steering && same_or_next &&
+                   (safety.controls_allowed || safety.controls_allowed_lateral) &&
+                   (vehicle_speed_ms(safety.vehicle_speed.min) > TESLA_SIGNAL_MIN_SPEED);
+    bool timed_out = (safety.tesla_signal != 0U) && !safety.tesla_signal_recent;
+    if ((!parked && !driving) || timed_out) {
       allowed = false;
     }
   }
 
   if (allowed) {
     safety.tesla_body_controls_unused = false;
-    if (!cancel && !safety.tesla_signal_on) {
+    if (!cancel && (safety.tesla_signal == 0U)) {
       safety.tesla_signal_ts = safety_ts;
+      safety.tesla_signal_recent = true;
     }
-    safety.tesla_signal_on = !cancel;
+    safety.tesla_signal = cancel ? 0U : request;
   }
   return allowed;
 }
@@ -375,7 +387,7 @@ static bool tesla_tx_hook(const CANPacket_t *msg) {
     }
   }
 
-  // DAS_bodyControls: turn signal test
+  // DAS_bodyControls: turn signals
   if ((msg->addr == 0x3E9U) && !violation) {
     violation = !tesla_turn_signal_tx(msg);
   }
@@ -445,9 +457,12 @@ static safety_config tesla_init(uint16_t param) {
   const uint16_t TESLA_PARAM_SP_MADS_SCREEN_BUTTON_4_FINGER = 4;
   const uint16_t TESLA_PARAM_SP_MADS_SCREEN_BUTTON_5_FINGER = 8;
   const uint16_t TESLA_PARAM_SP_TURN_SIGNAL_TEST = 16;
+  const uint16_t TESLA_PARAM_SP_TURN_SIGNAL_HIGHWAY = 32;
 
   bool tesla_has_vehicle_bus = GET_FLAG(safety_setup.current_safety_param_sp, TESLA_PARAM_SP_VEHICLE_BUS);
-  bool tesla_turn_signal_test = tesla_has_vehicle_bus && GET_FLAG(safety_setup.current_safety_param_sp, TESLA_PARAM_SP_TURN_SIGNAL_TEST);
+  safety_setup.tesla_turn_signal_test = tesla_has_vehicle_bus && GET_FLAG(safety_setup.current_safety_param_sp, TESLA_PARAM_SP_TURN_SIGNAL_TEST);
+  safety_setup.tesla_turn_signal_highway = tesla_has_vehicle_bus && GET_FLAG(safety_setup.current_safety_param_sp, TESLA_PARAM_SP_TURN_SIGNAL_HIGHWAY);
+  bool tesla_turn_signals = safety_setup.tesla_turn_signal_test || safety_setup.tesla_turn_signal_highway;
 
   if (GET_FLAG(safety_setup.current_safety_param_sp, TESLA_PARAM_SP_MADS_SCREEN_BUTTON_3_FINGER)) {
     safety_setup.tesla_mads_screen_button_fingers = 3U;
@@ -479,18 +494,18 @@ static safety_config tesla_init(uint16_t param) {
 
   safety_config ret;
   if (safety_setup.tesla_longitudinal) {
-    if (tesla_turn_signal_test) {
+    if (tesla_turn_signals) {
       SET_TX_MSGS(TESLA_M3_Y_LONG_TURN_SIGNAL_TX_MSGS, ret);
     } else {
       SET_TX_MSGS(TESLA_M3_Y_LONG_TX_MSGS, ret);
     }
-  } else if (tesla_turn_signal_test) {
+  } else if (tesla_turn_signals) {
     SET_TX_MSGS(TESLA_M3_Y_TURN_SIGNAL_TX_MSGS, ret);
   } else {
     SET_TX_MSGS(TESLA_M3_Y_TX_MSGS, ret);
   }
 
-  if (tesla_turn_signal_test) {
+  if (tesla_turn_signals) {
     SET_RX_CHECKS(tesla_model3_y_turn_signal_rx_checks, ret);
   } else if (tesla_has_vehicle_bus) {
     SET_RX_CHECKS(tesla_model3_y_vehicle_bus_rx_checks, ret);

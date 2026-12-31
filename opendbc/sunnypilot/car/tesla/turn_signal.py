@@ -9,6 +9,7 @@ from collections import deque
 from enum import IntEnum
 
 from opendbc.car import DT_CTRL, structs
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.tesla.values import CANBUS
 
 GearShifter = structs.CarState.GearShifter
@@ -25,11 +26,11 @@ class Status(IntEnum):  # logged in carStateSP, append only
   OFF = 0
   WAITING = 1  # for the lamp
   ON = 2
-  NOT_READY = 3  # not parked, or engaged
+  NOT_READY = 3  # test: not parked, or engaged. Highway: too slow, or not steering
   BUSY = 4  # another signal or the hazards were on
   LOCKED = 5  # the safety code refuses left and right for a while
   STALK = 6  # the driver took over
-  CAR = 7  # the car sent a request of its own
+  CAR = 7  # the car sent a request of its own, as its cancel after a lane change
   TIMEOUT = 8
   NO_LAMP = 9
   STILL_ON = 10  # the lamp ignored the cancel
@@ -38,7 +39,9 @@ class Status(IntEnum):  # logged in carStateSP, append only
 
 
 TRIES = 3  # frames without the lamp following
-MAX_TIME = 10.  # s, also in the safety code
+MAX_TIME = 10.  # s for the test. The safety code takes a left or right for this long after the first
+HIGHWAY_MAX_TIME = 60.  # s, the caller ends it long before
+HIGHWAY_MIN_SPEED = 41. * CV.KPH_TO_MS  # the safety code's 40 and a margin
 LOCK_TIME = 16.  # s, the safety code's 15 s and the wait for a frame
 FAULT_TIME = 3.  # s, a fault this soon after a frame of ours counts as caused by it
 
@@ -58,11 +61,14 @@ def create_turn_signal(packer, body_controls, request: Request):
 
 
 class TurnSignal:
-  """Turn signals in Park, on command: answers the car's DAS_bodyControls frames until the lamp follows.
-  The stalk always wins, and only a signal that was started here gets cancelled."""
+  """Turn signals on command: answers the car's DAS_bodyControls frames until the lamp follows. The stalk always wins,
+  and only a signal that was started here gets cancelled."""
 
-  def __init__(self):
-    self.commands: deque[int] = deque(maxlen=1)  # filled from another thread
+  def __init__(self, test: bool = True):
+    self.test = test
+    self.commands: deque[int] = deque(maxlen=1)  # of the test, filled from another thread
+    self.wanted = Request.NONE  # by the highway lane change
+    self.highway = False  # who asked for the last signal
     self.side = Request.NONE  # ours, until its cancel is through
     self.status = Status.OFF
     self.canceling = False
@@ -78,29 +84,47 @@ class TurnSignal:
   def sent_within(self, seconds: float) -> bool:
     return (self.frame - self.sent_frame) * DT_CTRL < seconds
 
-  def update(self, CS, engaged: bool) -> Request:
-    """The request to send now, or NONE."""
+  def get_command(self, wanted: int) -> Request:
+    test_command = Request(self.commands.popleft()) if self.commands and self.test else Request.NONE
+    changed = wanted != self.wanted
+    self.wanted = Request(wanted)
+    if self.side == Request.NONE:
+      # only when it starts to be wanted: one that the driver ended doesn't come back
+      self.highway = changed and self.wanted != Request.NONE
+      return self.wanted if self.highway else test_command
+    if self.highway:
+      return Request.NONE if self.wanted == self.side else Request.CANCEL
+    return test_command
+
+  def get_problem(self, CS, engaged: bool, steering: bool) -> Status | None:
+    if self.faulted or CS.out.accFaulted or CS.out.invalidLkasSetting:
+      return Status.FAULT
+    if self.highway:
+      ready = CS.out.gearShifter == GearShifter.drive and CS.out.vEgoRaw > HIGHWAY_MIN_SPEED and steering
+    else:
+      ready = CS.out.gearShifter == GearShifter.park and CS.out.standstill and not engaged
+    if not ready or CS.summon:
+      return Status.NOT_READY
+    return Status.NO_DATA if CS.turn_stalk is None or not CS.body_controls_fresh else None
+
+  def update(self, CS, engaged: bool, steering: bool = False, wanted: int = 0) -> Request:
+    """The request to send now, or NONE. wanted: the side the highway lane change asks for."""
     self.frame += 1
-    command = self.commands.popleft() if self.commands else Request.NONE
+    command = self.get_command(wanted)
     new_body = CS.body_controls_ts != self.last_body_ts
     self.last_body_ts = CS.body_controls_ts
     self.faulted |= CS.out.accFaulted and self.sent_within(FAULT_TIME)
     lamps = (CS.out.leftBlinker, CS.out.rightBlinker)
-
-    problem = None
-    if self.faulted or CS.out.accFaulted or CS.out.invalidLkasSetting:
-      problem = Status.FAULT
-    elif CS.out.gearShifter != GearShifter.park or not CS.out.standstill or engaged or CS.summon:
-      problem = Status.NOT_READY
-    elif CS.turn_stalk is None or not CS.body_controls_fresh:
-      problem = Status.NO_DATA
+    problem = self.get_problem(CS, engaged, steering)
 
     if self.side == Request.NONE:
       if command in (Request.LEFT, Request.RIGHT):
         self.start(command, problem, CS.turn_stalk or any(lamps))
     elif CS.turn_stalk:
       self.release(Status.STALK)
-    elif new_body and CS.body_controls["DAS_turnIndicatorRequest"] != Request.NONE:
+    elif new_body and not self.canceling and CS.body_controls["DAS_turnIndicatorRequest"] == Request.CANCEL:
+      self.cancel(Status.CAR)  # it does after a lane change. Ours along with it frees the safety code's lock
+    elif new_body and CS.body_controls["DAS_turnIndicatorRequest"] in (Request.LEFT, Request.RIGHT):
       self.release(Status.CAR)
     elif lamps == (self.side == Request.RIGHT, self.side == Request.LEFT):  # the other side
       self.release(Status.BUSY)
@@ -111,7 +135,7 @@ class TurnSignal:
       self.cancel(Status.OFF)
     elif problem is not None:
       self.cancel(problem)
-    elif self.elapsed() >= MAX_TIME:
+    elif self.elapsed() >= (HIGHWAY_MAX_TIME if self.highway else MAX_TIME):
       self.cancel(Status.TIMEOUT)
 
     # nothing gets through during the car's own parking, and hazards hide our lamp
@@ -124,7 +148,7 @@ class TurnSignal:
       if lit:
         self.tries = 0
         return Request.NONE
-      if new_body and self.tries == TRIES:
+      if new_body and (self.tries == TRIES or self.elapsed() >= MAX_TIME):
         self.cancel(Status.NO_LAMP)
     elif new_body and self.tries > 0 and (not lit or self.tries == TRIES):
       self.release(Status.STILL_ON if lit else self.status)

@@ -355,8 +355,9 @@ typedef struct {
   uint8_t tesla_body_controls[7];   // the car's latest DAS_bodyControls, without its checksum
   uint32_t tesla_body_controls_ts;
   bool tesla_body_controls_unused;  // valid, and no request sent on it yet
-  bool tesla_signal_on;             // left or right sent and not cancelled
+  uint8_t tesla_signal;             // 1 left or 2 right, sent and not cancelled
   uint32_t tesla_signal_ts;         // the first of those
+  bool tesla_signal_recent;         // less than 10 s ago
 
   bool volkswagen_set_button_prev;
   bool volkswagen_resume_button_prev;
@@ -440,6 +441,8 @@ typedef struct {
   bool subaru_stop_and_go;
 
   bool tesla_fsd_14;
+  bool tesla_turn_signal_test;
+  bool tesla_turn_signal_highway;
   uint8_t tesla_mads_screen_button_fingers;  // touch points for a MADS button press, 0 = disabled
 } SafetySetup;
 

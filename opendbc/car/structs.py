@@ -144,6 +144,7 @@ class CarControlSP:
   leadOne: 'LeadData' = field(default_factory=lambda: LeadData())
   leadTwo: 'LeadData' = field(default_factory=lambda: LeadData())
   intelligentCruiseButtonManagement: 'IntelligentCruiseButtonManagement' = field(default_factory=lambda: IntelligentCruiseButtonManagement())
+  turnSignal: int = auto_field()  # wanted for a lane change of the car's own: 0 none, 1 left, 2 right
 
   @auto_dataclass
   class Param:
@@ -193,6 +194,9 @@ class CarStateSP:
   lcGated: bool = auto_field()
   lcLeftOk: bool = auto_field()
   lcRightOk: bool = auto_field()
-  # Tesla turn signal test
+  # Tesla turn signals
   turnSignalSide: int = auto_field()  # ours: 0 none, 1 left, 2 right
   turnSignalStatus: int = auto_field()  # Status in turn_signal.py
+  # the part of the gate that watches for cars, which still holds while the car crosses the line
+  lcLeftClear: bool = auto_field()
+  lcRightClear: bool = auto_field()

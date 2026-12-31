@@ -126,7 +126,7 @@ class CarStateExt:
     self.ss_since = self.ss_last = 0
     self.bsm_t, self.near_t = [0, 0], [0, 0]  # last blind spot warning / DAS_carLog car near, per side (ns)
     self.dashkit_seen = False  # the lane change gate applies once DashKit frames have come
-    # turn signal test
+    # turn signals
     self.body_controls: dict[str, float] = {}
     self.body_controls_ts = 0
     self.body_controls_fresh = False
@@ -154,7 +154,7 @@ class CarStateExt:
         button_events = create_button_events(self.active_touch_points, prev_active_touch_points, {finger_count: ButtonType.lkas})
 
       self.update_vehicle_bus(ret_sp, cp_adas)
-      if self.CP_SP.flags & TeslaFlagsSP.TURN_SIGNAL_TEST:
+      if self.CP_SP.flags & TeslaFlagsSP.TURN_SIGNALS:
         self.update_turn_signal(ret_sp, cp_adas)
     cp_party = can_parsers[Bus.party]
 
@@ -236,9 +236,9 @@ class CarStateExt:
         self.near_t[i] = now
     self.dashkit_seen = self.dashkit_seen or lead is not None
     ret_sp.lcGated = self.dashkit_seen
-    ret_sp.lcLeftOk, ret_sp.lcRightOk = (lead is not None and lanes[i] and alc in LC_OFFERED[i] and
-                                         now - self.bsm_t[i] >= LC_BSM_CLEAR_NS and now - self.near_t[i] >= LC_NEAR_CLEAR_NS
-                                         for i in range(2))
+    clear = [lead is not None and now - self.bsm_t[i] >= LC_BSM_CLEAR_NS and now - self.near_t[i] >= LC_NEAR_CLEAR_NS for i in range(2)]
+    ret_sp.lcLeftClear, ret_sp.lcRightClear = clear
+    ret_sp.lcLeftOk, ret_sp.lcRightOk = (clear[i] and lanes[i] and alc in LC_OFFERED[i] for i in range(2))
 
   def line_dist(self, t: int, v_ego: float) -> float:
     # held stop line distance, dead-reckoned to time t (ns)
